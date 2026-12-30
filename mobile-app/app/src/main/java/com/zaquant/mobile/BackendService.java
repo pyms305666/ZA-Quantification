@@ -5,37 +5,35 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 缺陷 B 修复：前台服务保活。
+ * 前台保活服务 + 网络切换即时重连监听。
  *
- * 真机实测（vivo V2528A · Android 16）：锁屏后系统冻结进程，后端 HTTP 12s 无响应。
- * 将后端线程挂在前台服务下（低优先级常驻通知），系统对前台服务的后台冻结
- * 阈值远宽松于普通进程，锁屏期间后端仍能响应行情推送与 HTTP 轮询。
- *
- * 该服务只负责"在通知栏挂一个常驻通知 + 启动后端"，后端逻辑仍在 backend_main.py。
+ * - 锁屏期间保持常驻通知 + PARTIAL_WAKE_LOCK 防止系统冻结 Python 后端；
+ * - 监听 ConnectivityManager 网络变化（Wi-Fi ↔ 5G / 断网恢复），第一时间通知
+ *   mobile_api.force_reconnect() 立即重连，避免等待心跳超时。
  */
 public class BackendService extends Service {
     private static final String CHANNEL_ID = "zaquant_backend";
     private static final int NOTIFICATION_ID = 1;
     private PowerManager.WakeLock wakeLock;
+    private ConnectivityManager connectivityManager;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private final AtomicBoolean sawInitialNetwork = new AtomicBoolean(false);
 
-    /** 不提供绑定接口：纯前台服务，Activity 只负责 startService。 */
     @Override
     public IBinder onBind(Intent intent) {
         return null;
     }
 
-    /**
-     * 服务创建（进程内仅一次）：挂常驻通知 → 持 PARTIAL_WAKE_LOCK（锁屏期间
-     * CPU 不休眠，行情推送与 HTTP 不中断）→ 启动 Chaquopy Python 并调
-     * backend_main.start() 拉起后端线程。Python 启动失败则释放资源自停。
-     */
     @Override
     public void onCreate() {
         super.onCreate();
@@ -64,15 +62,51 @@ public class BackendService extends Service {
             stopSelf();
             throw error;
         }
+        registerNetworkReconnectCallback();
     }
 
-    /** START_STICKY：进程被系统回收后自动重启服务（重新走 onCreate 拉起后端）。 */
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         return START_STICKY;
     }
 
-    /** 持锁 PARTIAL_WAKE_LOCK（不计数模式，持有一份即可，锁屏后 CPU 维持运行）。 */
+    private void registerNetworkReconnectCallback() {
+        try {
+            connectivityManager = getSystemService(ConnectivityManager.class);
+            if (connectivityManager == null) {
+                return;
+            }
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network network) {
+                    // 跳过首次注册回调，仅在后续网络切换/断网恢复时主动触发即时重连
+                    if (!sawInitialNetwork.compareAndSet(false, true)) {
+                        new Thread(() -> {
+                            try {
+                                if (Python.isStarted()) {
+                                    Python.getInstance()
+                                            .getModule("mobile_api")
+                                            .callAttr("force_reconnect", "网络切换");
+                                }
+                            } catch (Exception ignored) {}
+                        }).start();
+                    }
+                }
+            };
+            connectivityManager.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterNetworkReconnectCallback() {
+        if (connectivityManager != null && networkCallback != null) {
+            try {
+                connectivityManager.unregisterNetworkCallback(networkCallback);
+            } catch (Exception ignored) {}
+        }
+        networkCallback = null;
+    }
+
     private void acquireWakeLock() {
         PowerManager powerManager = getSystemService(PowerManager.class);
         if (powerManager == null || (wakeLock != null && wakeLock.isHeld())) {
@@ -93,11 +127,11 @@ public class BackendService extends Service {
 
     @Override
     public void onDestroy() {
+        unregisterNetworkReconnectCallback();
         releaseWakeLock();
         super.onDestroy();
     }
 
-    /** 创建低优先级通知渠道（Android 8+ 必须；低优先级=不发声不震动，仅常驻）。 */
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(

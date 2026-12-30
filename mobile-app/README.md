@@ -12,10 +12,10 @@
 | 组件 | 版本 | 说明 |
 |---|---|---|
 | JDK | 17（Temurin 17.0.20 验证通过） | `JAVA_HOME` 指向它 |
-| Gradle | **8.9**（wrapper 已提交，`gradlew` 自动下载） | 本机也可用 `E:/tools/gradle-8.2` 直跑 |
-| Android Gradle Plugin | 8.2.2（`build.gradle` 里 force 钉死） | Chaquopy 16.1 只兼容 AGP 8.0~8.2 |
+| Gradle | **8.9**（wrapper 已提交，`gradlew` 自动下载） | 本轮使用 8.9 |
+| Android Gradle Plugin | 8.2.2（`build.gradle` 里 force 钉死） | 本轮构建通过，仍有 compileSdk 35 兼容范围提示 |
 | Chaquopy | 16.1.0 | `apply plugin: 'com.chaquo.python'` |
-| Android SDK | Platform 34 + Build-Tools 34.0.0 | `local.properties` 写 `sdk.dir=E:/android-sdk` |
+| Android SDK | Platform 35 + Build-Tools 35.0.0 | `local.properties` 写 `sdk.dir=E:/android-sdk` |
 | target ABI | arm64-v8a、x86_64（`ndk.abiFilters`） | Chaquopy 必须显式声明 |
 
 ## 构建
@@ -29,18 +29,17 @@ cd mobile-app
 # 调试包不作为正式升级包；正式交付使用下节的 release 构建并记录 SHA-256
 ```
 
-> 本机若无外网下载 Gradle 发行版，可直接用本地已装 Gradle：
-> `E:/tools/gradle-8.2/bin/gradle.bat --no-daemon assembleDebug`
+已缓存依赖的环境可用 `./gradlew --offline --no-daemon assembleDebug`。
 
 ## release 签名（V1.1.3 起）
 
-当前正式版本 V1.2.3（`versionCode=5`），发布附件为 `ZAQuant-Mobile-v1.2.3.apk`。同签名可覆盖升级并保留 App 数据。
+[V1.6.0 发布页](https://github.com/pyms305666/ZA-Quantification/releases/tag/v1.6.0) 提供 Windows 安装版、单文件版、Android 正式签名 APK（versionCode 10）及校验清单。双端采用暮光靛界面，可放大技术指标并分开查看 MACD 柱与双线。
 
 - 正式发布用 `./gradlew --no-daemon assembleRelease`，签名配置读 `mobile-app/keystore.properties`
-  （**不进仓库**，指向仓库外 keystore：本机为 `E:/keys/zaquant-release.keystore`，alias `zaquant`）。
+  （**不进仓库**，指向仓库外的正式签名密钥库，密钥别名按本机配置填写）。
   文件缺失时 release 构建自动回退 debug 签名，clone 后仍可直接出包。
 - keystore 与密码**离线备份**（密码在 `keystore.properties`）。丢失后无法再对已发布应用出升级包。
-- 验签：`E:/android-sdk/build-tools/34.0.0/apksigner.bat verify --print-certs <apk>`，
+- 验签：`E:/android-sdk/build-tools/35.0.0/apksigner.bat verify --print-certs <apk>`，
   证书 SHA-256 应为 `f9e19c0c2c435a37c801b6876f20943d81350d8f42585077d2dd473e448d037d`。
 - **签名变更不能覆盖安装**：从 debug 包升级到 release 包必须先卸载（会清 App 数据）；
   此后所有升级必须用同一 keystore 签名。

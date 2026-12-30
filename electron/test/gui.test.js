@@ -1,100 +1,115 @@
 /* =====================================================================
- * gui.test.js —— Electron 窗口级 GUI 测试（Playwright，无需浏览器下载）
- * =====================================================================
- * 运行：npm run test:gui    （等价于 node test/gui.test.js）
- *
- * 覆盖场景（对应 docs/待办与验收计划 P1-Electron）：
- *   1. 8000 被另一条路线占用 → 显示端口冲突页（含占用者路线名）；
- *   2. 后端未启动 → 自动拉起 python launcher.py，窗口加载主界面（#st-ws 出现）；
- *   3. 关闭窗口 → 由 Electron 启动的后端进程被清理（8000 不再响应）。
- *
- * 说明：场景 2 会用 config.json 里的真实账号连天勤（只读行情，与手动启动一致）；
- *       若测试前 8000 已有本路线后端在跑，则只验证"复用"，跳过清理断言。
+ * npm run test:gui —— Playwright 驱动隐藏的真实 Electron 与本地 Python 后端。
+ * 动态分配回环端口，每个窗口独占用户目录，禁用真实账号、密钥环和行情缓存。
  * ===================================================================== */
 
 const assert = require("assert");
+const { once } = require("events");
+const fs = require("fs");
 const http = require("http");
+const os = require("os");
 const path = require("path");
+const { setTimeout: sleep } = require("timers/promises");
 const { _electron } = require("playwright-core");
+const { probeServer } = require("../backend");
 
-const ELECTRON_BIN = require("electron");   // node 环境下 require("electron") 返回 electron.exe 路径
+const HOST = "127.0.0.1";
 const APP_DIR = path.join(__dirname, "..");
-const SERVER = "http://127.0.0.1:8000";
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-async function portUp() {
+// 由启动窗口持有后端，再启动第二个独立窗口验证复用，两个窗口都要能独立关闭。
+async function withWindow(dir, name, check) {
+  const profile = path.join(dir, name);
+  const app = await _electron.launch({
+    executablePath: require("electron"),
+    cwd: APP_DIR,
+    args: [`--user-data-dir=${profile}`, "--disable-background-networking", "--no-proxy-server", "."],
+    env: {
+      ...process.env,
+      ZA_DESKTOP_HIDDEN: "1",
+      TQ_GATEWAY_CONFIG: path.join(dir, "config.json"),
+      TQ_GATEWAY_CREDENTIALS: path.join(dir, "credentials.json"),
+      TQ_GATEWAY_WATCHLIST: path.join(dir, "watchlist.json"),
+      TQ_GATEWAY_CACHE: path.join(dir, "cache"),
+      TQ_GATEWAY_KEYRING: "off",
+      TQ_ACCOUNT: "",
+      TQ_PASSWORD: "",
+      NO_PROXY: HOST,
+      PYTHONDONTWRITEBYTECODE: "1",
+    },
+  });
   try {
-    const r = await fetch(SERVER + "/api/v1/status");
-    return r.ok;
-  } catch {
-    return false;
+    const win = await app.firstWindow();
+    assert.strictEqual(await app.evaluate(({ app }) => app.getPath("userData")), profile);
+    assert.strictEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible()), false);
+    await check(win);
+  } finally {
+    await app.close();
   }
 }
 
-async function waitPort(expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if ((await portUp()) === expected) return true;
-    await sleep(500);
-  }
-  return false;
-}
-
-/* 场景 1：端口被另一条路线占用 → 冲突页 */
-async function testPortConflictPage() {
+async function run(dir) {
+  // 先占用系统分配的端口，返回另一路线的合法状态。服务名中的标签必须原样显示。
+  const route = "AB 协程版 <b>测试</b>";
   const fake = http.createServer((req, res) => {
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ route: "AB 协程版" }));
-  }).listen(8000);
-  let app = null;
+    res.end(JSON.stringify({ route, connected: true }));
+  });
+  fake.listen(0, HOST);
+  await once(fake, "listening");
+  const { port } = fake.address();
+  const url = `http://${HOST}:${port}`;
   try {
-    app = await _electron.launch({ args: ["."], executablePath: ELECTRON_BIN, cwd: APP_DIR });
-    const win = await app.firstWindow();
-    await win.waitForLoadState("domcontentloaded");
-    const html = await win.content();
-    assert.ok(html.includes("端口被占用"), "应显示端口占用页");
-    assert.ok(html.includes("AB 协程版"), "应显示占用者的路线名");
-    console.log("ok 1 - 端口被另一条路线占用 → 冲突页（含路线名）");
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ server: { host: HOST, port } }));
+    await withWindow(dir, "conflict", async (win) => {
+      // 首次 DOM 就绪可能仍是过渡页，等待实际状态页的标题。
+      await win.waitForSelector("h2", { timeout: 15_000 });
+      const title = await win.locator("h2").innerText();
+      assert.ok(title.includes("端口被占用") && title.includes(String(port)), "应提示实际占用端口");
+      assert.ok((await win.locator("body").innerText()).includes(route), "应显示占用者路线名原文");
+      assert.strictEqual(await win.locator("p b").count(), 0);
+      console.log("ok 1 - 另一条路线占用端口，显示端口与路线名");
+    });
   } finally {
-    if (app) await app.close().catch(() => {});
-    await new Promise((r) => fake.close(r));
+    await new Promise((resolve) => fake.close(resolve));
   }
-}
 
-/* 场景 2 + 3：正常启动（自动拉起后端）+ 关窗清理 */
-async function testNormalStartupAndCleanup() {
-  const wasUp = await portUp();
-  let app = null;
-  try {
-    app = await _electron.launch({ args: ["."], executablePath: ELECTRON_BIN, cwd: APP_DIR });
-    const win = await app.firstWindow();
-    await win.waitForURL(/127\.0\.0\.1:8000/, { timeout: 90_000 });
-    await win.waitForSelector("#st-ws", { timeout: 20_000 });
-    const html = await win.content();
-    assert.ok(!html.includes("后端启动失败"), "不应出现启动失败页");
-    console.log("ok 2 - 自动拉起后端并加载主界面（#st-ws 就绪）");
+  // 释放刚才占用的临时端口后，真实后端应由首个窗口创建，后续窗口只复用。
+  await withWindow(dir, "owner", async (win) => {
+    await win.waitForSelector("#st-ws, h2:has-text('启动失败'), h2:has-text('端口被占用')", { timeout: 90_000 });
+    assert.strictEqual(new URL(win.url()).origin, url, "主界面应加载临时后端");
+    await win.waitForSelector("#st-ws");
+    await win.waitForSelector("#auth-modal:not(.hidden)");
+    const auth = await (await fetch(url + "/api/v1/auth")).json();
+    assert.strictEqual(auth.configured, false, "测试不应有账号凭据");
+    assert.ok(fs.existsSync(path.join(dir, "owner", "backend.log")), "后端日志应写入独立用户目录");
+    console.log("ok 2 - 自动拉起无账号后端并加载主界面及登录框");
 
-    await app.close();
-    app = null;
+    await withWindow(dir, "guest", async (guest) => {
+      await guest.waitForSelector("#st-ws", { timeout: 15_000 });
+      assert.strictEqual(new URL(guest.url()).origin, url);
+      assert.ok(!fs.existsSync(path.join(dir, "guest", "backend.log")), "复用窗口不应再次启动后端");
+    });
+    assert.strictEqual((await probeServer(url)).state, "zaquant", "复用窗口退出不应关闭已有服务");
+    console.log("ok 3 - 第二个窗口复用同一路线，退出时保留原服务");
+  });
 
-    if (wasUp) {
-      console.log("skip 3 - 测试前 8000 已有后端（非本测试启动），跳过清理断言");
-    } else {
-      const cleaned = await waitPort(false, 10_000);
-      assert.ok(cleaned, "窗口关闭后，由 Electron 启动的后端应被清理（8000 不再响应）");
-      console.log("ok 3 - 关闭窗口后自动清理后端进程");
-    }
-  } finally {
-    if (app) await app.close().catch(() => {});
-  }
+  // 必须等到明确拒绝连接。HTTP 错误或探测超时都不等于进程已退出。
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline && (await probeServer(url)).state !== "free") await sleep(200);
+  assert.strictEqual((await probeServer(url)).state, "free", "启动窗口退出后应释放端口");
+  console.log("ok 4 - 启动窗口退出时清理自建后端并释放临时端口");
 }
 
 (async () => {
-  await testPortConflictPage();
-  await testNormalStartupAndCleanup();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "za-electron-"));
+  try {
+    await run(dir);
+  } finally {
+    // Windows 上 Chromium 文件句柄可能在窗口关闭后稍晚释放。
+    fs.rmSync(dir, { recursive: true, maxRetries: 5 });
+  }
   console.log("\nGUI 测试全部通过");
 })().catch((error) => {
-  console.error("GUI 测试失败:", error && error.message ? error.message : error);
-  process.exit(1);
+  console.error("GUI 测试失败:", error.message);
+  process.exitCode = 1;
 });

@@ -48,38 +48,32 @@ def macd(closes: Sequence[Number], fast: int = 12, slow: int = 26, signal: int =
     """
     if len(closes) < slow + signal:
         return None, None, None
-    dif_list: list[float] = []
-    # 用完整序列迭代计算 DIF 序列，保证 EMA 递推一致。
-    fast_ema: Optional[float] = None
-    slow_ema: Optional[float] = None
-    fast_k = 2.0 / (fast + 1)
-    slow_k = 2.0 / (slow + 1)
-    for index, close in enumerate(closes):
-        if index < slow - 1:
+    # 两条均线在第 slow 根同时用各自窗口均值初始化。与图表共用
+    # 同一预热规则，避免反复拷贝历史前缀或对中间值提前舍入。
+    fast_ema = sum(closes[slow-fast:slow]) / fast
+    slow_ema = sum(closes[:slow]) / slow
+    fast_k, slow_k, dea_k = 2 / (fast + 1), 2 / (slow + 1), 2 / (signal + 1)
+    dif = fast_ema - slow_ema
+    # 第 26 至 34 根的 DIF 均值是信号线种子，第 35 根开始对外输出。
+    dea = dif
+    for index in range(slow, len(closes)):
+        close = closes[index]
+        fast_ema += (close - fast_ema) * fast_k
+        slow_ema += (close - slow_ema) * slow_k
+        dif = fast_ema - slow_ema
+        if index < slow + signal - 1:
+            dea += dif
             continue
-        window = closes[: index + 1]
-        fast_ema = sum(window[-fast:]) / fast if fast_ema is None else (close - fast_ema) * fast_k + fast_ema
-        slow_ema = sum(window[-slow:]) / slow if slow_ema is None else (close - slow_ema) * slow_k + slow_ema
-        dif_list.append(fast_ema - slow_ema)
-    dea: Optional[float] = None
-    dea_k = 2.0 / (signal + 1)
-    dif_history: list[float] = []
-    for dif in dif_list:
-        dif_history.append(dif)
-        if len(dif_history) == signal:
-            dea = sum(dif_history) / signal
-        elif dea is not None:
-            dea = (dif - dea) * dea_k + dea
-    if dea is None:
-        return None, None, None
-    dif = dif_list[-1]
+        if index == slow + signal - 1:
+            dea /= signal
+        dea += (dif - dea) * dea_k
     return dif, dea, (dif - dea) * 2
 
 
 def rsi(closes: Sequence[Number], period: int = 14) -> Optional[Number]:
     """RSI 相对强弱指数（Wilder 平滑，非简单均值）。
 
-    Returns: 最新 RSI（0-100，>70 超买 / <30 超卖）；平均亏损为 0 时返回 100；
+    Returns: 最新 RSI（0-100，>70 超买 / <30 超卖）；无涨跌时为中性 50，只有上涨时为 100；
     数据不足返回 None。
     """
     if len(closes) < period + 1:
@@ -96,7 +90,7 @@ def rsi(closes: Sequence[Number], period: int = 14) -> Optional[Number]:
         avg_gain = (avg_gain * (period - 1) + gains[index]) / period
         avg_loss = (avg_loss * (period - 1) + losses[index]) / period
     if avg_loss == 0:
-        return 100.0
+        return 100.0 if avg_gain else 50.0
     return 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
 
 

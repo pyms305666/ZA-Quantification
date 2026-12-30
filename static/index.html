@@ -3,56 +3,85 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ZA量化 · 行情与决策</title>
+<title>ZA量化 · 期货行情与多周期评估</title>
 <link rel="icon" href="/static/favicon.png">
-<link rel="stylesheet" href="/static/style.css?v=1.2.3">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/decision-controls.css">
 </head>
 <body>
 <div id="app">
   <!-- 顶部工具栏 -->
   <header id="toolbar">
-    <div class="brand">ZA量化 <span class="brand-sub">行情 · 决策 · V1.2.3 · C直连版</span></div>
-    <div id="periods" class="periods">
-      <button data-period="60">1分钟</button>
-      <button data-period="300" class="active">5分钟</button>
-      <button data-period="900">15分钟</button>
-      <button data-period="1800">30分钟</button>
-      <button data-period="3600">60分钟</button>
-      <button data-period="86400">日线</button>
+    <div class="brand" title="ZA量化">
+      <span class="brand-logo" aria-hidden="true">Z</span>
+      <span>ZA量化</span>
+      <span id="brand-ver" class="brand-ver">V1.6.0</span>
     </div>
-    <div id="conn-status" class="conn-status">连接中…</div>
-    <button id="account-btn" class="account-btn" title="设置天勤账户">账户未登录</button>
+
+    <span class="workspace-title">行情工作台</span>
+    <button id="toggle-left" aria-controls="sidebar" aria-expanded="false">合约目录</button>
+    <div class="search-wrap">
+      <svg class="search-ic" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="search" aria-label="搜索天勤合约" type="text" placeholder="合约 / 拼音 / 代码" autocomplete="off">
+      <kbd>/</kbd>
+      <button id="search-clear" class="search-clear hidden" title="清空搜索">×</button>
+    </div>
+
+    <div class="tb-right">
+      <button id="conn-status" class="conn-pill" title="点击立即刷新并尝试重连">
+        <span class="status-dot"></span><span id="conn-text">连接中…</span>
+      </button>
+      <button id="account-btn" class="account-btn" title="设置天勤账户">账户未登录</button>
+    </div>
   </header>
+
+  <!-- 目录下载进度提示（仅后台同步目录时出现） -->
+  <div id="catalog-banner" class="catalog-banner hidden"></div>
+
+  <section id="watch-strip">
+      <div class="sec-head">
+        <span>自选行情</span>
+        <span id="watch-count" class="muted">0</span>
+      </div>
+      <div id="watchlist" class="watchlist"></div>
+
+  </section>
 
   <!-- 报价头 -->
   <section id="quote-bar">
     <div class="qb-name">
-      <div style="display:flex;align-items:center;gap:8px;">
+      <div class="qb-title-row">
         <span id="qb-title">--</span>
-        <button id="qb-fav" class="fav-btn" title="点击加入/移出自选">☆</button>
+        <span id="qb-sector" class="sector-tag hidden"></span>
+        <button id="qb-fav" class="fav-btn" title="加入/移出自选（快捷键 F）">☆</button>
       </div>
       <div id="qb-meta" class="muted"></div>
     </div>
     <div class="qb-price">
-      <div id="qb-last" class="last-price">--</div>
-      <div id="qb-change" class="change">--</div>
+      <div id="qb-last" class="last-price num">--</div>
+      <div id="qb-change" class="change num">--</div>
     </div>
     <div class="qb-metrics">
-      <div><label>今开</label><span id="m-open">--</span></div>
-      <div><label>最高</label><span id="m-high">--</span></div>
-      <div><label>最低</label><span id="m-low">--</span></div>
-      <div><label>昨结</label><span id="m-preclose">--</span></div>
-      <div><label>成交量</label><span id="m-volume">--</span></div>
-      <div><label>持仓量</label><span id="m-oi">--</span></div>
-      <div><label>日增仓</label><span id="m-oidelta">--</span></div>
+      <div><label>今开</label><span id="m-open" class="num">--</span></div>
+      <div><label>最高</label><span id="m-high" class="num">--</span></div>
+      <div><label>最低</label><span id="m-low" class="num">--</span></div>
+      <div><label>昨结</label><span id="m-preclose" class="num">--</span></div>
+      <div><label>成交量</label><span id="m-volume" class="num">--</span></div>
+      <div><label>持仓量</label><span id="m-oi" class="num">--</span></div>
+      <div><label>日增仓</label><span id="m-oidelta" class="num">--</span></div>
     </div>
   </section>
 
   <main id="main">
-    <!-- 左侧：合约 -->
-    <aside id="sidebar">
-      <input id="search" type="text" placeholder="搜索合约：如 p2609 / 棕榈">
-      <div id="watchlist" class="watchlist"></div>
+    <!-- 按需展开合约目录 -->
+    <aside id="sidebar" class="collapsed">
+      <div class="sec-head">
+        <span>天勤合约</span>
+        <span class="sec-head-r">
+          <span id="inst-count" class="muted"></span>
+          <button id="inst-refresh" type="button" class="mini-refresh" title="从天勤服务器刷新最新合约目录">↻</button>
+        </span>
+      </div>
       <div id="exchange-tabs" class="exchange-tabs">
         <button data-ex="" class="active">全部</button>
         <button data-ex="SHFE">上期</button>
@@ -62,37 +91,99 @@
         <button data-ex="INE">能源</button>
         <button data-ex="GFEX">广期</button>
       </div>
-      <div class="list-title">合约列表 <span id="inst-count" class="muted"></span></div>
+      <div id="sector-tabs" class="sector-tabs">
+        <button data-sector="" class="active">全板块</button>
+        <button data-sector="黑色">黑色</button>
+        <button data-sector="贵金属">贵金属</button>
+        <button data-sector="有色">有色</button>
+        <button data-sector="化工">化工</button>
+        <button data-sector="农产品">农产品</button>
+        <button data-sector="金融">金融</button>
+      </div>
       <div id="contract-list" class="contract-list"></div>
     </aside>
 
+    <div id="resizer-left" class="resizer hidden" title="拖拽调节左侧栏宽度"></div>
+
     <!-- 中间：图表 -->
     <section id="chart-area">
+      <div class="chart-tools">
+        <span class="panel-title">行情图表</span>
+        <div id="periods" class="periods" role="group" aria-label="K线周期">
+          <button data-period="60" title="快捷键 1">1分</button>
+          <button data-period="300" class="active" title="快捷键 2">5分</button>
+          <button data-period="900" title="快捷键 3">15分</button>
+          <button data-period="1800" title="快捷键 4">30分</button>
+          <button data-period="3600" title="快捷键 5">60分</button>
+          <button data-period="86400" title="快捷键 6">日线</button>
+        </div>
+
+        <div class="tb-tools">
+          <div id="sub-indicators" class="seg-group" title="切换副图技术指标">
+            <button data-ind="macd" class="active">MACD</button>
+            <button data-ind="kdj">KDJ</button>
+            <button data-ind="rsi">RSI</button>
+          </div>
+          <button id="expand-indicators" class="tb-pill" aria-pressed="false" title="暂时收起底栏，放大量仓和技术指标。MACD 双线与柱状图分开显示">放大副图</button>
+          <button id="toggle-plan-lines" class="tb-pill active" title="在K线主图叠加/隐藏决策入场、止损与目标线（快捷键 P）">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h18M3 6h12M3 18h15"/></svg>
+            <span>计划线</span>
+          </button>
+          <button id="toggle-right" aria-controls="right-panel" aria-expanded="true" class="tb-icon" title="折叠/展开底部盘口与评估">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="14" x2="21" y2="14"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="ohlc-bar" class="ohlc-bar num">
+        <span id="oh-time" class="muted">--</span>
+        <span>开 <b id="oh-o">--</b></span>
+        <span>高 <b id="oh-h">--</b></span>
+        <span>低 <b id="oh-l">--</b></span>
+        <span>收 <b id="oh-c">--</b></span>
+        <span>量 <b id="oh-v">--</b></span>
+        <span>仓 <b id="oh-oi">--</b></span>
+        <div class="averages">
+          <span class="oh-ma ma5">MA5 <b id="oh-ma5">--</b></span>
+          <span class="oh-ma ma10">MA10 <b id="oh-ma10">--</b></span>
+          <span class="oh-ma ma20">MA20 <b id="oh-ma20">--</b></span>
+          <span class="oh-ma ma60">MA60 <b id="oh-ma60">--</b></span>
+        </div>
+      </div>
       <div id="chart"></div>
-      <div id="chart-hint" class="muted">滚轮缩放 · 拖拽平移 · 双击复位 · 十字光标查看</div>
+      <div id="chart-hint" class="chart-hint">滚轮缩放 · 拖拽平移 · 双击复位 · 快捷键 1-6 切周期 · / 搜索 · P 开关计划线</div>
     </section>
 
-    <!-- 右侧：盘口 + 决策 -->
-    <aside id="right-panel">
-      <div id="depth" class="panel">
-        <div class="panel-title">五档盘口</div>
-        <div id="depth-body"></div>
-      </div>
-      <div id="decision" class="panel">
-        <div class="panel-title">决策评估</div>
-        <div id="decision-controls"></div>
-        <div id="decision-metadata" aria-live="polite"></div>
-        <div id="decision-body"></div>
-      </div>
-    </aside>
   </main>
 
-  <!-- 天勤账户登录弹窗：凭据只保存在本机（.tqsdk/credentials.json，已被 git 忽略） -->
+  <div id="resizer-right" class="resizer" title="上下拖动调节盘口与评估区高度"></div>
+
+  <!-- 底部并排显示五档盘口与评估 -->
+  <aside id="right-panel">
+    <div id="depth" class="panel">
+      <div class="panel-title-row">
+        <span class="panel-title">五档盘口</span>
+        <span id="depth-ratio-text" class="depth-ratio-text num muted">委比 --</span>
+      </div>
+      <div class="depth-pressure"><div id="dp-buy-bar" class="buy" style="width:50%"></div><div id="dp-sell-bar" class="sell" style="width:50%"></div></div>
+      <div id="depth-body"></div>
+    </div>
+    <div id="decision" class="panel">
+      <div class="panel-title-row">
+        <span class="panel-title">多周期决策评估</span>
+        <button id="dc-refresh" class="mini-btn" title="立即重新评估">↻ 刷新</button>
+      </div>
+      <div id="decision-controls"></div>
+      <div id="decision-body"></div>
+      <div id="decision-metadata" aria-live="polite"></div>
+    </div>
+  </aside>
+
+  <!-- 天勤账户登录弹窗 -->
   <div id="auth-modal" class="modal hidden">
     <div class="modal-box">
-      <h3>天勤账户设置</h3>
-      <p class="muted">免费注册：www.tqsdk.com · 凭据仅保存在本机，不会提交到代码仓库</p>
-      <input id="auth-account" type="text" placeholder="天勤账号（手机号/邮箱）" autocomplete="username">
+      <h3>天勤行情账户</h3>
+      <p class="muted">免费注册：www.tqsdk.com · 密码优先存入系统凭据管理器，绝不提交到代码仓库</p>
+      <input id="auth-account" type="text" placeholder="天勤账号（手机号 / 邮箱）" autocomplete="username">
       <input id="auth-password" type="password" placeholder="密码" autocomplete="current-password">
       <div id="auth-error" class="auth-error"></div>
       <div class="modal-actions">
@@ -104,16 +195,17 @@
   </div>
 
   <footer id="statusbar">
-    <span id="st-data">数据源：天勤行情（DIFF 直连）</span>
+    <span id="st-session" class="st-chip">--</span>
     <span id="st-ws">WebSocket：未连接</span>
-    <span id="st-updated">更新：--</span>
-    <span id="st-symbol">合约：--</span>
+    <span id="st-updated" class="num">更新：--</span>
+    <span id="st-symbol" class="num">合约：--</span>
+    <span id="st-clock" class="num" style="margin-left:auto">--:--:--</span>
   </footer>
 </div>
 
 <script src="/static/vendor/echarts.min.js"></script>
-<link rel="stylesheet" href="/static/decision-controls.css?v=1.2.3">
-<script src="/static/decision-controls.js?v=1.2.3"></script>
-<script src="/static/app.js?v=1.2.3"></script>
+<script src="/static/core-client.js"></script>
+<script src="/static/decision-controls.js"></script>
+<script src="/static/app.js"></script>
 </body>
 </html>

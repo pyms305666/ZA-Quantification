@@ -1,8 +1,6 @@
 apply plugin: 'com.android.application'
 apply plugin: 'com.chaquo.python'
 
-// release 签名配置从 keystore.properties 读取（该文件在 .gitignore，不进仓库）。
-// 文件不存在时回退 debug 签名，保证 clone 后 assembleDebug / assembleRelease 都能出包。
 def keystoreProps = new Properties()
 def keystorePropsFile = rootProject.file("keystore.properties")
 def hasReleaseKeystore = keystorePropsFile.exists()
@@ -10,19 +8,34 @@ if (hasReleaseKeystore) {
     keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
 
+// 构建前自动同步根目录共享核心到 Chaquopy Python 源目录，消除人工拷贝漂移
+tasks.register("syncMobileCore") {
+    doLast {
+        def script = file("${rootDir}/../tools/sync_mobile_core.py")
+        if (script.exists()) {
+            def isWin = System.getProperty("os.name").toLowerCase().contains("windows")
+            // 同步失败时终止构建，避免沿用上个版本的 Python 文件。
+            exec {
+                commandLine(isWin ? ["cmd", "/c", "python", script.absolutePath] : ["python3", script.absolutePath])
+            }
+        }
+    }
+}
+tasks.matching { it.name == "preBuild" }.configureEach {
+    dependsOn("syncMobileCore")
+}
+
 android {
     namespace 'com.zaquant.mobile'
-    compileSdk 34
+    compileSdk 35
+    buildToolsVersion "35.0.0"
     defaultConfig {
         applicationId "com.zaquant.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 5
-        versionName "1.2.3"
+        versionCode 10
+        versionName "1.6.0"
         ndk { abiFilters "x86_64", "arm64-v8a" }
-        // 注意：python 块必须放在 defaultConfig 内——
-        // Chaquopy 的 createDsl 把 python 扩展挂在 android.defaultConfig 上，
-        // 放在 android{} 里会报 "Could not find method python()"。
         python {
             pip { install "uvicorn==0.30.6"; install "starlette==0.38.6"; install "anyio==4.4.0";
                   install "websockets==12.0"; install "requests==2.32.3"; install "certifi";
@@ -43,7 +56,6 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            // minify 保持 false：Chaquopy 的 Python/Java 桥接在混淆下风险高，无混淆需求
             if (hasReleaseKeystore) {
                 signingConfig signingConfigs.release
             } else {

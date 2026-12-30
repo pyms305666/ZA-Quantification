@@ -1,0 +1,27 @@
+<style>
+body{display:flex;flex-direction:column}
+#app,#app-main{flex:1;min-height:0;height:auto}
+#toolbar,#watch-strip,#quote-bar,#resizer-right,#right-panel,#statusbar,#toggle-right,#toggle-plan-lines,#periods,#chart-hint,
+#tabbar,.price-hero,.depth-strip,#btn-dc,.kline-nav,#ptabs{display:none!important}
+#playback{padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap;color:#c9b4fa;background:#1b1a31;margin:8px 0}
+#playback button{background:#393355;border:0;border-radius:8px;padding:8px 14px;color:white;cursor:pointer}
+#playback input{accent-color:#c9b4fa;flex:1;min-width:96px}
+#playback time{color:white;font:14px Consolas,monospace}
+#playback small{color:#b4b1cd}
+@media(max-width:600px){#playback{padding:8px;gap:6px;margin:0;font-size:12px}#playback time{font-size:12px}#playback small{width:100%}}
+#screen-kline:not(.indicator-focus) #k-chart { flex: 1; min-height: 140px; }
+#screen-kline:not(.indicator-focus) #k-subchart { height: 29vh; }
+#screen-kline.indicator-focus #k-chart { flex: 1; min-height: 96px; }
+.subtabs { width: 100%; }
+@media(orientation:landscape) and (max-height:520px){
+ #playback {margin:0;padding:3px} #playback small{display:none}
+ #screen-kline:not(.indicator-focus) #k-chart { min-height: 90px; }
+}
+</style>
+<div id="playback">
+  <strong>历史回放 · 棕榈油 2705 · 5 分</strong>
+  <time id="stamp"></time>
+  <small id="values"></small>
+  <button id="play">播放</button><button id="next">下一根</button>
+  <input type="range" id="cursor" aria-label="回放位置" min="120">
+</div>

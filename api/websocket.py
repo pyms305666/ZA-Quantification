@@ -1,60 +1,69 @@
-"""WebSocket 实时推送：只在行情变化（is_changing）时推送，不做定时全量广播。
+"""WebSocket 连接管理与实时行情推送（桌面端与 Android 端共用纯 Starlette 实现）。
 
 协议（ws://127.0.0.1:8000/ws/market）：
   客户端 -> 服务端：
-    {"action": "subscribe",   "symbols": ["SHFE.rb2610", ...]}
+    {"action": "subscribe",   "symbols": ["SHFE.rb2705", ...]}
     {"action": "unsubscribe", "symbols": [...]}
+    {"action": "reconnect"}
     {"action": "ping"}
   服务端 -> 客户端：
-    {"type": "hello", ...}                             连接建立
+    {"type": "hello", "connected": bool, "subscribed": [...], "version": "..."}
     {"type": "subscribed", "subscribed": [...], "skipped": [...], "failed": [...]}
-    {"type": "quote_snapshot", "symbol": ..., "data": {...}}   新订阅合约的当前缓存
-    {"type": "quote", "symbol": ..., "data": {...}}            行情变化推送
+    {"type": "quote_snapshot", "symbol": ..., "data": {...}}
+    {"type": "quote", "symbol": ..., "data": {...}, "ts": float}
     {"type": "pong"}
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from config import app_version
 from market.model import MarketQuote
 
 if TYPE_CHECKING:
-    from .http import Services
+    from services import Services
+
+
+def run_blocking(func, *args, **kwargs):
+    """线程池执行阻塞调用（同时兼容桌面 Python 3.13 与 Android Chaquopy Python 3.8）。"""
+    loop = asyncio.get_running_loop()
+    return loop.run_in_executor(None, lambda: func(*args, **kwargs))
 
 
 class ConnectionManager:
-    """所有 WebSocket 客户端共用一个 TqApi / 一套推送（避免每客户端一个连接）。"""
+    """所有 WebSocket 客户端共用一条 DIFF 行情连接。"""
 
     def __init__(self) -> None:
         self._connections: set[WebSocket] = set()
-        self._lock = asyncio.Lock()
-        self._empty_since: Optional[float] = time.monotonic()   # 进程启动时就没有连接
+        # 延迟创建 asyncio.Lock：Python 3.8（Android Chaquopy）在无事件循环线程的 __init__ 中
+        # 直接构造 asyncio.Lock() 会抛 "There is no current event loop in thread"。
+        self._lock: Optional[asyncio.Lock] = None
+        self._empty_since: Optional[float] = time.monotonic()
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
 
     async def connect(self, websocket: WebSocket) -> None:
-        """接受一条 WS 连接并登记（空连接计时清零，自动退出保险停表）。"""
         await websocket.accept()
-        async with self._lock:
+        async with self._get_lock():
             self._connections.add(websocket)
-            self._empty_since = None                # 有连接了，清空计时
+            self._empty_since = None
 
     async def disconnect(self, websocket: WebSocket) -> None:
-        """移除一条连接；若是最后一个客户端，开始记录空连接起始时刻。"""
-        async with self._lock:
+        async with self._get_lock():
             self._connections.discard(websocket)
             if not self._connections and self._empty_since is None:
-                self._empty_since = time.monotonic()   # 最后一个连接走了，开始计时
+                self._empty_since = time.monotonic()
 
     def idle_seconds(self) -> Optional[float]:
-        """没有任何浏览器连接的持续秒数；有连接时返回 None（自动退出保险用）
-
-        注意：connect/disconnect/本方法都只在事件循环线程里执行，
-        直接读浮点字段是安全的——这里绝不能用 asyncio.Lock 的同步 with。
-        """
         if self._connections:
             return None
         if self._empty_since is None:
@@ -62,18 +71,17 @@ class ConnectionManager:
         return time.monotonic() - self._empty_since
 
     def client_count(self) -> int:
-        """当前 WebSocket 客户端数量（status 延迟统计用）。"""
         return len(self._connections)
 
     async def broadcast_quote(self, quote: MarketQuote) -> None:
-        """向所有在线客户端推送一条行情快照；推送失败的连接立即摘除。
-
-        ts 为服务端发送时刻（Unix 秒）——前端用它计算端到端延迟（P0-200ms 埋点）。
-        """
-        # ts：服务端发送时刻（Unix 秒）——前端用它计算端到端延迟（P0-200ms 埋点）
-        payload = {"type": "quote", "symbol": quote.symbol, "data": quote.to_dict(),
-                   "ts": time.time()}
-        async with self._lock:
+        """向所有在线客户端推送一条行情快照；发送失败的连接自动摘除。"""
+        payload = {
+            "type": "quote",
+            "symbol": quote.symbol,
+            "data": quote.to_dict(),
+            "ts": time.time(),
+        }
+        async with self._get_lock():
             targets = list(self._connections)
         for websocket in targets:
             try:
@@ -82,41 +90,65 @@ class ConnectionManager:
                 await self.disconnect(websocket)
 
 
-def create_ws_router(services: "Services") -> APIRouter:
-    router = APIRouter()
+def make_ws_endpoint(services: "Services"):
+    """生成纯 Starlette WebSocket 端点函数。"""
 
-    @router.websocket("/ws/market")
-    async def market(websocket: WebSocket) -> None:
-        """行情 WS 端点：处理 subscribe/unsubscribe/ping 三种动作直到断开。
-
-        订阅动作经 asyncio.to_thread 进订阅管理器（内部可能查目录/提交命令，
-        阻塞操作不占事件循环）；订阅成功后补发缓存快照，保证休市时段
-        页面也能立刻见到行情。
-        """
+    async def ws_market(websocket: WebSocket) -> None:
         await services.connections.connect(websocket)
+        get_wl = getattr(services, "get_watchlist", None)
+        watchlist = get_wl() if callable(get_wl) else []
         await websocket.send_json({
             "type": "hello",
             "connected": services.client.connected,
             "subscribed": services.subscriptions.subscribed(),
+            "watchlist": watchlist,
+            "version": app_version(),
         })
         try:
             while True:
-                message = await websocket.receive_json()
+                raw = await websocket.receive_text()
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    await websocket.send_json({"type": "error", "message": "无效的 JSON 消息"})
+                    continue
+                if not isinstance(message, dict):
+                    continue
                 action = str(message.get("action", "")).lower()
-                symbols = message.get("symbols") or []
+                symbols = [str(s) for s in (message.get("symbols") or [])]
                 if action == "subscribe":
-                    result = await asyncio.to_thread(services.subscriptions.subscribe, list(symbols))
+                    result = await run_blocking(services.subscriptions.subscribe, symbols)
                     await websocket.send_json({"type": "subscribed", **result})
-                    # 已订阅(skipped)的合约也要补发快照：休市时段无行情推送，
-                    # 否则页面在订阅已存在时永远收不到首笔行情
+                    # 已订阅(skipped)与新订阅(subscribed)均补发缓存快照，保证休市时段与切页秒出价格
                     for symbol in dict.fromkeys(result["subscribed"] + result.get("skipped", [])):
                         cached = services.cache.get(symbol)
                         if cached is not None:
-                            await websocket.send_json(
-                                {"type": "quote_snapshot", "symbol": symbol, "data": cached.to_dict()})
+                            await websocket.send_json({
+                                "type": "quote_snapshot",
+                                "symbol": symbol,
+                                "data": cached.to_dict(),
+                            })
+                elif action == "view":
+                    target = str(message.get("symbol", "") or "").strip()
+                    result = await run_blocking(services.set_preview, target)
+                    await websocket.send_json({"type": "viewed", **result})
+                    sym = result.get("symbol")
+                    if sym:
+                        cached = services.cache.get(sym)
+                        if cached is not None:
+                            await websocket.send_json({
+                                "type": "quote_snapshot",
+                                "symbol": sym,
+                                "data": cached.to_dict(),
+                            })
                 elif action == "unsubscribe":
-                    result = await asyncio.to_thread(services.subscriptions.unsubscribe, list(symbols))
+                    result = await run_blocking(services.subscriptions.unsubscribe, symbols)
                     await websocket.send_json({"type": "unsubscribed", **result})
+                elif action == "reconnect":
+                    reconnect_fn = getattr(services.client, "force_reconnect", None)
+                    if callable(reconnect_fn):
+                        await run_blocking(reconnect_fn, "前端请求重连")
+                    await websocket.send_json({"type": "reconnecting"})
                 elif action == "ping":
                     await websocket.send_json({"type": "pong"})
                 else:
@@ -125,5 +157,8 @@ def create_ws_router(services: "Services") -> APIRouter:
             pass
         finally:
             await services.connections.disconnect(websocket)
+            clear_preview = getattr(services, "clear_preview_if_idle", None)
+            if callable(clear_preview):
+                await run_blocking(clear_preview)
 
-    return router
+    return ws_market

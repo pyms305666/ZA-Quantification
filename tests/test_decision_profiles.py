@@ -28,7 +28,9 @@ def history():
     for period in (60, 300, 900, 3600):
         bars = make_bars(trend_up(150, step=period/300))
         for i, bar in enumerate(bars):
-            bar["datetime"] = NOW - (151-i)*period*1000
+            # 行情源按整分钟/小时标记柱起点。末根结束于最近已完成的边界。
+            width = period * 1000
+            bar["datetime"] = NOW // width * width - (150-i)*width
             bar["open_interest"] = 100000 + i*100
         data[period] = bars
     dates = []

@@ -1,16 +1,24 @@
 # -*- mode: python ; coding: utf-8 -*-
-
+# ZA量化 桌面版唯一 PyInstaller 规格（纯 C 直连版，无黑框控制台）
 
 a = Analysis(
     ['launcher.py'],
     pathex=[],
     binaries=[],
     datas=[('static', 'static'), ('config.json.example', '.'), ('VERSION', '.')],
-    hiddenimports=[],
+    hiddenimports=[
+        'uvicorn.logging',
+        'uvicorn.loops.auto',
+        'uvicorn.protocols.http.auto',
+        'uvicorn.protocols.http.h11_impl',
+        'uvicorn.protocols.websockets.auto',
+        'uvicorn.protocols.websockets.websockets_impl',
+        'uvicorn.lifespan.on',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=['fastapi', 'pydantic', 'tqsdk'],
     noarchive=False,
     optimize=0,
 )
@@ -22,14 +30,14 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='ZA量化-C直连版',
+    name='ZA量化',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

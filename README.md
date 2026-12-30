@@ -2,14 +2,14 @@
 
 > 国内期货行情读取、图表展示与技术分析评估工具。当前源码版本见 [`VERSION`](VERSION)；本文描述仓库当前代码，不替代 `docs/验证记录/` 中带日期的历史验收记录。
 
-V1.2.3 提供 Windows C 直连版安装包/独立程序和 Android 正式签名 APK，下载见 [GitHub Release](https://github.com/pyms305666/ZA-Quantification/releases/tag/v1.2.3)，测试与打包记录见 [V1.2.1 发布验收](docs/V1.2.1发布验收-2026-09-26.md)。
+[V1.6.0 发布页](https://github.com/pyms305666/ZA-Quantification/releases/tag/v1.6.0) 提供 Windows 安装版、单文件版、Android 正式签名 APK（versionCode 10）及校验清单。双端采用暮光靛界面，可放大技术指标并分开查看 MACD 柱与双线。
 
 项目只读取行情、计算指标并生成参考评估，**不提供下单或自动交易能力**。桌面 Web、Electron 和 Android 端均通过本机运行的 Python 行情后端工作；Android 在设备内嵌入 Python，不依赖本项目自建云服务器。
 
 ## 当前状态
 
 - 行情通道：C 直连 DIFF 协议（`tqdiff/`），不通过 `TqSdk/TqApi`；`tq/` 是供上层使用的兼容适配层。
-- 后端：FastAPI、REST + WebSocket、合约目录/行情/K线缓存与评估逻辑。
+- 后端：Starlette、REST + WebSocket、合约目录/行情/K线缓存与评估逻辑。
 - UI：`static/` 中的 HTML/CSS/JavaScript 与 ECharts。
 - 桌面：Python Web 启动器、PyInstaller 配置及 Electron 桌面壳。
 - Android：`mobile-app/`，使用 Chaquopy 将 Python 服务嵌入 APK，Java 前台服务管理后端生命周期。
@@ -54,6 +54,7 @@ python launcher.py
 - 合约目录查询、交易所筛选与关键词搜索；目录可从内置精简数据和本地完整缓存恢复，首次补全可能因上游服务限速耗时较长。`/api/v1/status` 提供目录就绪/完整/加载状态。
 - 最新报价、订阅管理、K 线（1/5/15/30/60 分钟及日线）与技术评估。
 - 评估支持超短线（5–30 分钟、不隔夜）、短线（1–3 个交易日）、中线（2–4 周）、长线（1–3 个月）；每档风险可在界面独立修改并保存在本设备，切换评估不改变图表周期。
+- 四档方向验证的主期限分别为 15 分钟、2 个、15 个和 40 个交易日。决策页显示执行周期的趋势或震荡状态，可展开查看正式规则在历史测试段的命中数、信号数与覆盖率。候选参数只保留在离线研究中。
 - K 线 UI 展示蜡烛图、均线、成交量、持仓量和 MACD；数据是否实时取决于行情连接和市场时段。
 - WebSocket 行情推送：`/ws/market`。
 
@@ -97,7 +98,7 @@ Electron 壳的打包配置不等于已将 Python 后端、依赖和资源集成
 
 ## Android 构建
 
-需要 JDK 17、Android SDK Platform 34 / Build Tools 34.0.0，并在 `mobile-app/local.properties` 设置本机 `sdk.dir`（该文件不提交）。Gradle Wrapper 为 8.9；Chaquopy 16.1，Android Gradle Plugin 8.2.2。
+需要 JDK 17、Android SDK Platform 35 / Build Tools 35.0.0，并在 `mobile-app/local.properties` 设置本机 `sdk.dir`（该文件不提交）。Gradle Wrapper 为 8.9；Chaquopy 16.1，Android Gradle Plugin 8.2.2。
 
 ```powershell
 Set-Location mobile-app
@@ -111,7 +112,7 @@ Debug APK 在 `app/build/outputs/apk/debug/app-debug.apk`。发布包使用 `ass
 ```text
 main.py / launcher.py     Python 服务入口与桌面启动器
 config.py                 配置、凭据加载与保存
-api/                      FastAPI REST、生命周期与 WebSocket
+api/                      Starlette REST、生命周期与 WebSocket
 tqdiff/                   DIFF 认证、目录下载/索引、行情协议客户端
 tq/                       合约、订阅和客户端兼容适配层
 market/                   行情模型、缓存、指标、评估
@@ -128,13 +129,14 @@ dist/                     本机构建/发布产物（若存在）
 
 ## 开发与验证
 
-按需执行以下检查：
+完整测试另需 NumPy、SciPy 和 Electron 开发依赖。按需执行以下检查。
 
 ```powershell
 python -m unittest discover -s tests -v
 python tools/check_core_drift.py --strict
 Set-Location electron; npm test
 npm run test:decision-ui
+npm run test:gui
 ```
 
 Android 构建需使用上节所列本机 SDK 和 Gradle Wrapper。真实行情、断网恢复、锁屏保活及 UI 行为需要有效天勤账号、合适交易时段和/或 Android 真机；单元测试和 APK 构建不能替代这些验证。项目未包含可据以推断生产网页部署方式的容器或 CI/CD 部署定义。

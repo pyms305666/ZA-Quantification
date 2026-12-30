@@ -16,13 +16,13 @@ WEEK = 604800
 LABELS = {60: "1分钟", 300: "5分钟", 900: "15分钟", 3600: "60分钟",
           86400: "日线", WEEK: "周线"}
 PROFILES = {
-    "ultra": dict(label="超短线", holding="5–30 分钟，不隔夜", execution=60,
+    "ultra": dict(label="超短线", prediction_horizon="15 分钟", holding="5–30 分钟，不隔夜", execution=60,
                   confirm=300, trend=900, max_days=1, stale_seconds=60),
-    "short": dict(label="短线", holding="1–3 个交易日", execution=900,
+    "short": dict(label="短线", prediction_horizon="2 个交易日", holding="1–3 个交易日", execution=900,
                   confirm=3600, trend=86400, max_days=7, stale_seconds=180),
-    "medium": dict(label="中线", holding="2–4 周", execution=3600,
+    "medium": dict(label="中线", prediction_horizon="15 个交易日", holding="2–4 周", execution=3600,
                    confirm=86400, trend=WEEK, max_days=28, stale_seconds=300),
-    "long": dict(label="长线", holding="1–3 个月", execution=86400,
+    "long": dict(label="长线", prediction_horizon="40 个交易日", holding="1–3 个月", execution=86400,
                  confirm=86400, trend=WEEK, max_days=93, stale_seconds=300),
 }
 PROFILES = {key: dict(p, min_score=60, min_gap=15, stop_atr=1.5,
@@ -163,7 +163,7 @@ def session_info(trading_time, now_ms):
                     a, b = anchor + timedelta(seconds=start), anchor + timedelta(seconds=end)
                     if a <= now < b:
                         return {"status": "scheduled", "minutes_to_close": round((b-now).total_seconds()/60, 2),
-                                "close_time": b.isoformat()}
+                                "close_time": b.isoformat(), "open_ms": int(a.timestamp()*1000)}
             except (TypeError, ValueError):
                 continue
     return {"status": "outside" if valid else "unknown", "minutes_to_close": None}
@@ -190,7 +190,34 @@ def prepare(mode, klines, quote, instrument, now_ms):
         fresh = math.isfinite(age) and -5 <= age <= p["stale_seconds"]
     except (TypeError, ValueError, OverflowError):
         fresh = False
-    session = session_info(quote.get("trading_time"), now_ms)
+    trading_time = quote.get("trading_time") or getattr(instrument, "trading_time", None)
+    session = session_info(trading_time, now_ms)
+    # 报价和历史柱可能分别来自不同缓存。只要求已经结束的周期，
+    # 当前时段还未完成第一根时，允许沿用休市前的柱。小时线按整点分桶。
+    stale_periods = []
+    for period in required:
+        # 周线由同一份日线聚合，当前周未结束，检查源日线即可。
+        if not bars[period] or period == WEEK:
+            continue
+        last_start = bars[period][-1]["datetime"]
+        if period == 86400:
+            # 没有节假日日历，日线只标记明显断档，避免周一误拒周五。
+            late = (_date(now_ms).date() - _date(last_start).date()).days > 7
+        else:
+            width = period * 1000
+            # 给行情源几秒钟发布收盘柱，午间与跨午夜沿用行情源的开盘时间。
+            expected_end = (now_ms - 5000) // width * width
+            if session["status"] == "scheduled":
+                # 若本时段刚开盘，先沿用休市前数据，但不接受整周前的缓存。
+                due = expected_end > session["open_ms"]
+                late = (due and last_start + width < expected_end) or now_ms - last_start > 7 * 86400000
+            else:
+                # 无时段表不能推算午休和隔夜边界，仍识别明显过旧的分钟线。
+                late = now_ms - last_start > 3 * 86400000
+        if late:
+            stale_periods.append(LABELS[period])
+    if stale_periods:
+        warnings.append("、".join(stale_periods) + "K线滞后，仅供历史参考，暂停计算手数。")
     if not fresh:
         warnings.append("行情时间缺失或已过期：仅展示历史技术方向，不提供当前开仓手数。")
     if session["status"] == "outside":
@@ -215,12 +242,14 @@ def prepare(mode, klines, quote, instrument, now_ms):
         warnings.append("未取得可靠到期日期，无法核对计划持有期；交割及经纪商提前平仓要求需另行确认。")
     elif remaining <= p["max_days"]:
         warnings.append("距到期约%d个自然日，可能无法覆盖%s；请核对交割及经纪商提前平仓要求。" % (remaining, p["holding"]))
-    meta = dict(mode=mode, mode_label=p["label"], holding=p["holding"], profile_version=1,
+    meta = dict(mode=mode, mode_label=p["label"], prediction_horizon=p["prediction_horizon"],
+                holding=p["holding"], profile_version=1,
                 periods=[LABELS[k] for k in required], atr_period=LABELS[p["execution"]],
                 min_score=p["min_score"], min_gap=p["min_gap"], stop_atr=p["stop_atr"],
                 target1_r=p["target1_r"], target2_r=p["target2_r"],
                 evaluated_at=now_ms, quote_timestamp=timestamp,
                 data_timestamp=min((bars[k][-1]["datetime"] for k in required if bars.get(k)), default=None),
-                quote_fresh=fresh, session=session, expire_rest_days=remaining, warnings=warnings,
-                data_requirements=[dict(period=LABELS[k], required=n, available=len(bars.get(k, []))) for k, n in required.items()])
+                quote_fresh=fresh, stale_periods=stale_periods, session=session, expire_rest_days=remaining, warnings=warnings,
+                data_requirements=[dict(period=LABELS[k], required=n, available=len(bars[k]),
+                                         last_start=bars[k][-1]["datetime"] if bars[k] else None) for k, n in required.items()])
     return p, bars, missing, meta

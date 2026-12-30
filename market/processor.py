@@ -1,12 +1,9 @@
-"""行情归一化：把 TqSdk 的 Quote 实体转换成统一的标准行情对象。
-
-本模块不 import tqsdk，任何实现同样字段的行情对象（或测试替身）都可以转换。
-"""
+"""行情归一化：把 DIFF 实时行情快照转换成统一的标准行情对象。"""
 
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from .model import MarketQuote, QuoteLevel, split_symbol
@@ -25,11 +22,41 @@ def _number(value: Any) -> Optional[float]:
     return number
 
 
+def _first_number(quote: Any, *names: str) -> Optional[float]:
+    """按优先级依次读取字段，返回首个有限浮点数（兼容 DIFF highest/lowest 与 high/low）。"""
+    for name in names:
+        value = _number(getattr(quote, name, None))
+        if value is not None:
+            return value
+    return None
+
+
+def normalize_trading_time(raw: Any) -> dict:
+    """将交易时段归一化为 {'day': [[start, end], ...], 'night': [...]}。"""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raw = {key: getattr(raw, key, []) for key in ("day", "night")}
+    output: dict[str, list[list[str]]] = {}
+    for key in ("day", "night"):
+        items = raw.get(key)
+        if not isinstance(items, (list, tuple)):
+            continue
+        cleaned = [
+            [str(pair[0]), str(pair[1])]
+            for pair in items[:10]
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+            and all(isinstance(v, str) and v for v in pair)
+        ]
+        if cleaned:
+            output[key] = cleaned
+    return output
+
+
 def _epoch_ms(value: Any) -> Optional[int]:
-    """把行情时间戳归一化为 epoch 毫秒整数（兼容 numpy datetime64 与普通数值）。"""
+    """把行情时间戳归一化为 epoch 毫秒整数（兼容 ISO 字符串与纳秒/毫秒数值）。"""
     if value is None:
         return None
-    # TqSdk 的 datetime 是 numpy.datetime64(ns)，转成 epoch 毫秒。
     if isinstance(value, str) and "-" in value:
         try:
             dt = datetime.fromisoformat(value)
@@ -63,28 +90,14 @@ def _levels(quote: Any, side: str) -> list[QuoteLevel]:
 
 
 def to_market_quote(symbol: str, quote: Any) -> Optional[MarketQuote]:
-    """把 TqSdk 风格的 Quote 对象归一化为 :class:`MarketQuote`（行情链路的统一出口）。
-
-    任何实现同样属性的对象（TqSdk 实体、DIFF 快照的 SimpleNamespace、测试替身）
-    都可以转换——本模块不 import tqsdk。
-
-    Args:
-        symbol: 合约完整代码。 quote: 带 last_price/datetime/五档属性的行情对象。
-
-    Returns:
-        MarketQuote 实例；无有效最新价（尚未收到首笔行情）返回 None。
-    """
+    """把 DIFF 快照对象归一化为 :class:`MarketQuote`（行情链路的统一出口）。"""
     exchange, instrument_id = split_symbol(symbol)
     last = _number(getattr(quote, "last_price", None))
     if last is None:
         return None
-    trading_time = getattr(quote, "trading_time", None)
-    if not isinstance(trading_time, dict):
-        trading_time = {key: getattr(trading_time, key, []) for key in ("day", "night")}
-    trading_time = {key: [list(pair) for pair in (trading_time.get(key) or [])[:10]
-                          if isinstance(pair, (list, tuple)) and len(pair) == 2
-                          and all(isinstance(v, str) for v in pair)]
-                    for key in ("day", "night") if isinstance(trading_time.get(key), (list, tuple))}
+    trading_time = normalize_trading_time(getattr(quote, "trading_time", None))
+    pre_settlement = _first_number(quote, "pre_settlement")
+    pre_close = _first_number(quote, "pre_close", "pre_settlement")
     return MarketQuote(
         symbol=symbol,
         exchange=exchange,
@@ -92,9 +105,10 @@ def to_market_quote(symbol: str, quote: Any) -> Optional[MarketQuote]:
         timestamp=_epoch_ms(getattr(quote, "datetime", None)),
         last=last,
         open=_number(getattr(quote, "open", None)),
-        high=_number(getattr(quote, "high", None)),
-        low=_number(getattr(quote, "low", None)),
-        pre_close=_number(getattr(quote, "pre_close", None)),
+        high=_first_number(quote, "highest", "high"),
+        low=_first_number(quote, "lowest", "low"),
+        pre_close=pre_close,
+        pre_settlement=pre_settlement,
         volume=_number(getattr(quote, "volume", None)),
         open_interest=_number(getattr(quote, "open_interest", None)),
         bid=_levels(quote, "bid"),

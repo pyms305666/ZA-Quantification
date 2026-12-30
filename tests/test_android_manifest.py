@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
+from unittest.mock import patch
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -15,6 +17,22 @@ MAIN_ACTIVITY_PATH = JAVA_ROOT / "MainActivity.java"
 
 
 class AndroidManifestTests(unittest.TestCase):
+    def test_backend_bind_failure_visible_to_startup_page(self):
+        # uvicorn 端口冲突会抛出 SystemExit，在隔离线程中也必须留下可读原因。
+        module_path = MANIFEST_PATH.parent / "python" / "backend_main.py"
+        spec = importlib.util.spec_from_file_location("qa_android_entry", module_path)
+        backend = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(backend)
+        with patch("mobile_api.run_mobile_server", side_effect=SystemExit(1)), \
+                patch.object(backend, "files_dir", return_value="."), \
+                patch.object(backend.os, "chdir"), patch.dict(backend.os.environ), \
+                patch.object(backend.sys, "path", list(backend.sys.path)), \
+                patch.object(backend.asyncio, "new_event_loop"), \
+                patch.object(backend.asyncio, "set_event_loop"):
+            backend._run_server()
+        self.assertIn("8000", backend.last_error())
+        self.assertIn("退出码 1", backend.last_error())
+
     def test_data_sync_foreground_service_has_type_specific_permission(self):
         root = ET.parse(MANIFEST_PATH).getroot()
         permissions = {

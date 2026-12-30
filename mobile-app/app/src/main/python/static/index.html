@@ -4,151 +4,280 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <title>ZA量化</title>
-<link rel="stylesheet" href="/static/style.css?v=1.2.3">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/decision-controls.css">
 </head>
 <body>
 
-<!-- 登录覆盖层（未配置天勤凭据时显示） -->
+<!-- 登录覆盖层 -->
 <div id="screen-login" class="login hidden">
-  <div class="logo"><div class="sq1"></div><div class="sq2"></div></div>
+  <div class="logo brand-mark">Z</div>
   <div class="brand">ZA量化</div>
-  <div class="hint">连接天勤行情，需要免费天勤账户<br>还没有账号？<span class="cyan">立即注册 ›</span></div>
-  <input id="login-account" type="text" placeholder="天勤账号（手机号/邮箱）" autocomplete="username">
+  <div class="hint">连接天勤行情，需要免费天勤账户<br>还没有账号？<span class="cyan" id="login-register">立即注册 ›</span></div>
+  <input id="login-account" type="text" placeholder="天勤账号（手机号 / 邮箱）" autocomplete="username">
   <input id="login-password" type="password" placeholder="密码" autocomplete="current-password">
   <div id="login-error" class="auth-error"></div>
   <button id="login-save" class="primary">保存并连接</button>
-  <div class="privacy">凭据保存在本机应用私有目录<br>连接天勤行情服务 · V1.2.3 · C 直连版</div>
+  <div class="privacy">凭据仅保存在本机应用私有目录<br>ZA量化 · <span id="login-ver">V1.6.0</span></div>
 </div>
 
 <!-- 主框架 -->
 <div id="app-main" class="hidden">
-  <div class="statusbar"><span id="sb-time">--:--:--</span><span class="icons" id="sb-state">● 待连接</span></div>
-
   <!-- ① 行情主页 -->
   <section id="screen-quotes" class="screen">
-    <div class="nav"><span class="title">ZA量化</span><span class="sub" id="q-route">C 直连版</span>
-      <span class="right"><span class="dot ok"></span><span style="font-size:17px" onclick="showScreen('me')">👤</span></span></div>
-    <div class="idx-strip">
-      <div class="idx-card" onclick="switchSymbol('SHFE.rb2610')"><div class="n">螺纹2610</div><div class="v num up" id="idx-rb">--</div><div class="c up" id="idx-rb-c">--</div></div>
-      <div class="idx-card" onclick="switchSymbol('SHFE.au2612')"><div class="n">黄金2612</div><div class="v num down" id="idx-au">--</div><div class="c down" id="idx-au-c">--</div></div>
-      <div class="idx-card" onclick="switchSymbol('DCE.m2609')"><div class="n">豆粕2609</div><div class="v num" id="idx-m">--</div><div class="c" id="idx-m-c">--</div></div>
+    <div class="nav safe-top">
+      <div class="brand-inline">
+        <span class="brand-mark" aria-hidden="true">Z</span>
+        <span class="title">ZA量化</span>
+      </div>
+      <span id="sb-time" class="session-pill num">--</span>
+      <span class="right">
+        <button id="sb-state" class="conn-badge" type="button" title="点击刷新并重连">
+          <span class="dot" id="sb-dot"></span><span id="sb-state-text">连接中</span>
+        </button>
+      </span>
     </div>
+
+    <!-- 顶部横向自选行情 -->
+    <div id="idx-strip" class="idx-strip"></div>
+
     <div id="catalog-tip" class="catalog-tip hidden"></div>
-    <div class="sec">自选 <span class="muted" style="font-weight:400;font-size:11px;margin-left:6px" id="q-count"></span></div>
+
+    <div class="sec">
+      <span>自选 <span class="muted count-badge" id="q-count">0</span></span>
+      <button type="button" id="wl-edit-btn" class="sec-action">管理</button>
+    </div>
     <div id="watchlist"></div>
-    <div class="searchbar"><input id="search" placeholder="搜索合约：如 rb / 棕榈" inputmode="search"></div>
+
+    <div class="search-section">
+      <div class="searchbar-row">
+        <div class="searchbar">
+          <svg class="s-ic" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="search" placeholder="搜索合约、拼音或代码" inputmode="search" autocomplete="off">
+          <button id="search-clear" type="button" class="s-clear hidden">×</button>
+        </div>
+        <button id="inst-refresh" type="button" class="s-refresh" title="从天勤服务器刷新最新合约">↻</button>
+      </div>
+      <div id="recent-searches" class="chip-strip hidden"></div>
+      <div id="ex-tabs" class="chip-strip">
+        <button type="button" data-ex="" class="active">全部</button>
+        <button type="button" data-ex="SHFE">上期</button>
+        <button type="button" data-ex="DCE">大商</button>
+        <button type="button" data-ex="CZCE">郑商</button>
+        <button type="button" data-ex="CFFEX">中金</button>
+        <button type="button" data-ex="INE">能源</button>
+        <button type="button" data-ex="GFEX">广期</button>
+      </div>
+      <div id="sec-tabs" class="chip-strip soft">
+        <button type="button" data-sector="" class="active">全板块</button>
+        <button type="button" data-sector="黑色">黑色</button>
+        <button type="button" data-sector="贵金属">贵金属</button>
+        <button type="button" data-sector="有色">有色</button>
+        <button type="button" data-sector="化工">化工</button>
+        <button type="button" data-sector="农产品">农产品</button>
+        <button type="button" data-sector="金融">金融</button>
+      </div>
+    </div>
     <div id="resultlist"></div>
   </section>
 
-  <!-- ② K线 -->
+  <!-- ② K 线 -->
   <section id="screen-kline" class="screen hidden">
-    <div class="nav"><span class="back" onclick="showScreen('quotes')">‹</span>
-      <div><div class="title" id="k-name">--</div><div class="sub num" id="k-code">--</div></div>
-      <span class="right"><span id="k-star" class="muted" onclick="toggleWatch()">☆</span></span></div>
-    <div class="price-hero"><div class="big num" id="k-last">--</div><div class="chg num" id="k-chg">--</div></div>
-    <div class="meta">
-      <span>开 <b class="num" id="k-open">--</b></span><span>高 <b class="num" id="k-high">--</b></span>
-      <span>低 <b class="num" id="k-low">--</b></span><span>昨结 <b class="num" id="k-preclose">--</b></span>
-      <span>量 <b class="num" id="k-vol">--</b></span><span>持仓 <b class="num" id="k-oi">--</b></span>
-    </div>
-    <div id="k-chart" style="width:100%;height:250px"></div>
-    <div class="ptabs" id="ptabs">
-      <button data-p="60">1分</button><button data-p="300" class="active">5分</button>
-      <button data-p="900">15分</button><button data-p="1800">30分</button>
-      <button data-p="3600">60分</button><button data-p="86400">日线</button>
-    </div>
-    <div id="k-macd" style="width:100%;height:80px"></div>
-    <div class="depth-strip" onclick="showScreen('depth')">
-      <div class="cell"><div class="k">买一</div><div class="num down" id="ds-bid">--</div></div>
-      <div class="cell"><div class="k">最新</div><div class="num" id="ds-last">--</div></div>
-      <div class="cell"><div class="k">卖一</div><div class="num up" id="ds-ask">--</div></div>
-    </div>
-    <button class="btn-decision" id="btn-dc">⚖ 决策评估 <span id="dc-caret">›</span></button>
-    <div id="dc-quick" class="dc-quick hidden">
-      <div class="dcq-head"><span class="d" id="dc-dir">--</span><span class="s" id="dc-score">--</span></div>
-      <div class="dcq-bar"><div class="l"></div><div class="r"></div></div>
-      <div class="dcq-grid">
-        <div><label>入场参考</label><div class="v" id="dc-entry">--</div></div>
-        <div><label>止损 (1.5×ATR)</label><div class="v muted" id="dc-stop">--</div></div>
-        <div><label>目标一 (1.5R)</label><div class="v muted" id="dc-t1">--</div></div>
-        <div><label>目标二 (3R)</label><div class="v muted" id="dc-t2">--</div></div>
+    <div class="nav safe-top kline-nav">
+      <button type="button" class="icon-btn back" onclick="showScreen('quotes')" aria-label="返回">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="nav-title-wrap">
+        <div class="title" id="k-name">--</div>
+        <div class="sub num" id="k-code">--</div>
       </div>
-      <div class="dcq-more" onclick="showScreen('decision')">查看完整评估（依据 · 手数 · 风险） ›</div>
+      <span class="right">
+        <button type="button" id="k-plan-btn" class="mini-pill active" title="显示/隐藏决策计划线">计划线</button>
+        <button type="button" id="k-star" class="icon-btn star-ic" onclick="toggleWatch()" aria-label="自选">☆</button>
+      </span>
+    </div>
+
+    <div class="price-hero">
+      <div class="ph-left">
+        <div class="big num" id="k-last">--</div>
+        <div class="chg num" id="k-chg">--</div>
+      </div>
+      <div class="meta num">
+        <span>开 <b id="k-open">--</b></span><span>高 <b id="k-high">--</b></span>
+        <span>低 <b id="k-low">--</b></span><span>昨结 <b id="k-preclose">--</b></span>
+        <span>量 <b id="k-vol">--</b></span><span>仓 <b id="k-oi">--</b></span>
+      </div>
+    </div>
+
+    <!-- 十字光标查价条 -->
+    <div id="k-ohlc" class="k-ohlc num">
+      <span id="ko-time" class="muted">--</span>
+      <span>O <b id="ko-o">--</b></span>
+      <span>H <b id="ko-h">--</b></span>
+      <span>L <b id="ko-l">--</b></span>
+      <span>C <b id="ko-c">--</b></span>
+      <span>MA20 <b id="ko-ma">--</b></span>
+    </div>
+
+    <div id="k-chart"></div>
+
+    <div class="k-controls">
+      <div class="ptabs" id="ptabs">
+        <button type="button" data-p="60">1分</button>
+        <button type="button" data-p="300" class="active">5分</button>
+        <button type="button" data-p="900">15分</button>
+        <button type="button" data-p="1800">30分</button>
+        <button type="button" data-p="3600">60分</button>
+        <button type="button" data-p="86400">日线</button>
+      </div>
+      <div class="subtabs" id="subtabs">
+        <button type="button" data-sub="vol" class="active">量仓</button>
+        <button type="button" data-sub="macd">MACD</button>
+        <button type="button" data-sub="kdj">KDJ</button>
+        <button type="button" data-sub="rsi">RSI</button>
+        <button type="button" id="expand-indicators" aria-pressed="false">放大副图</button>
+      </div>
+    </div>
+
+    <div id="k-subchart"></div>
+
+    <div class="depth-strip" onclick="showScreen('depth')">
+      <div class="cell"><div class="k">买一</div><div class="num up" id="ds-bid">--</div></div>
+      <div class="cell"><div class="k">最新</div><div class="num" id="ds-last">--</div></div>
+      <div class="cell"><div class="k">卖一</div><div class="num down" id="ds-ask">--</div></div>
+      <div class="cell more"><div class="k">五档</div><div class="cyan">查看 ›</div></div>
+    </div>
+
+    <button type="button" class="btn-decision" id="btn-dc">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M5 7h14M7 7l-3 6h6l-3-6Zm10 0-3 6h6l-3-6Z"/></svg>
+      <span>决策评估速览</span>
+      <span id="dc-caret" class="caret">›</span>
+    </button>
+    <div id="dc-quick" class="dc-quick hidden">
+      <div id="dc-alert" class="dp-alert"></div>
+      <div class="dcq-head"><span class="d" id="dc-dir">--</span><span class="s num" id="dc-score">--</span></div>
+      <div class="dcq-bar"><div class="l"></div><div class="r"></div></div>
+      <div class="dcq-grid num">
+        <div><label>入场参考</label><div class="v" id="dc-entry">--</div></div>
+        <div><label>止损参考</label><div class="v muted" id="dc-stop">--</div></div>
+        <div><label>目标一</label><div class="v muted" id="dc-t1">--</div></div>
+        <div><label>目标二</label><div class="v muted" id="dc-t2">--</div></div>
+      </div>
+      <div class="dcq-more" onclick="showScreen('decision')">查看完整评估（依据 · 手数 · 风控） ›</div>
     </div>
   </section>
 
   <!-- ③ 五档盘口 -->
   <section id="screen-depth" class="screen hidden">
-    <div class="nav"><span class="back" onclick="showScreen('kline')">‹</span><span class="title">五档盘口</span>
-      <span class="right muted" style="font-size:11px" id="d-code">--</span></div>
-    <div class="page-title" id="d-name">--</div>
+    <div class="nav safe-top">
+      <button type="button" class="icon-btn back" onclick="showScreen('kline')" aria-label="返回">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="nav-title-wrap">
+        <div class="title" id="d-name">五档盘口</div>
+        <div class="sub num" id="d-code">--</div>
+      </div>
+      <span class="right num muted" id="d-ratio" style="font-size:12px">委比 --</span>
+    </div>
+    <div class="depth-pressure"><div id="m-dp-buy" class="buy" style="width:50%"></div><div id="m-dp-sell" class="sell" style="width:50%"></div></div>
     <div id="depth-body"></div>
   </section>
 
-  <!-- ④ 决策评估 -->
+  <!-- ④ 决策评估（结论优先） -->
   <section id="screen-decision" class="screen hidden">
-    <div class="nav"><span class="back" onclick="showScreen('kline')">‹</span>
-      <div><div class="title">决策评估</div><div class="sub num" id="dd-sym">--</div></div>
-      <span class="right muted" style="font-size:16px" onclick="loadDecision()">↻</span></div>
-    <div id="decision-controls"></div>
-    <div id="decision-metadata" aria-live="polite"></div>
-    <div class="dc-card">
-      <div class="dc-direction"><span class="d" id="dd-dir">--</span><span class="s" id="dd-score">--</span></div>
-      <div class="bar"><div class="l" id="dd-bar-l"></div><div class="r"></div></div>
-      <div class="muted" style="font-size:10px;margin-top:6px">门槛：总分 ≥60 且多空分差 ≥15 才给方向</div>
+    <div class="nav safe-top">
+      <button type="button" class="icon-btn back" onclick="showScreen('kline')" aria-label="返回">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <div class="nav-title-wrap">
+        <div class="title">多周期决策评估</div>
+        <div class="sub num" id="dd-sym">--</div>
+      </div>
+      <span class="right">
+        <button type="button" class="icon-btn" onclick="loadDecision()" aria-label="刷新评估">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        </button>
+      </span>
     </div>
-    <div class="dc-grid" style="margin:0 14px">
-      <div class="g"><label>入场参考</label><div class="v" id="dd-entry">--</div></div>
-      <div class="g"><label>止损 (1.5×ATR)</label><div class="v" id="dd-stop">--</div></div>
-      <div class="g"><label>目标一 (1.5R)</label><div class="v" id="dd-t1">--</div></div>
-      <div class="g"><label>目标二 (3R)</label><div class="v" id="dd-t2">--</div></div>
+
+    <div id="decision-controls"></div>
+
+    <div id="dd-alert" class="dp-alert" role="status"></div>
+    <div class="dc-card">
+      <div class="dc-direction"><span class="d" id="dd-dir">--</span><span class="s num" id="dd-score">--</span></div>
+      <div class="bar"><div class="l" id="dd-bar-l"></div><div class="r"></div></div>
+    </div>
+    <div class="dc-grid num" style="margin:0 14px 10px">
+      <div class="g"><label>入场参考</label><div class="v cyan" id="dd-entry">--</div></div>
+      <div class="g"><label>止损参考</label><div class="v up" id="dd-stop">--</div></div>
+      <div class="g"><label>目标一</label><div class="v down" id="dd-t1">--</div></div>
+      <div class="g"><label>目标二</label><div class="v down" id="dd-t2">--</div></div>
       <div class="g"><label>建议手数</label><div class="v" id="dd-lots">--</div></div>
       <div class="g"><label>预计止损金额</label><div class="v" id="dd-risk">--</div></div>
     </div>
+    <div id="dd-factors"></div>
     <div class="why"><div class="t" id="dd-whycount">评估依据</div><ul id="dd-why"></ul></div>
+
+    <div id="decision-metadata" aria-live="polite"></div>
     <div class="disclaimer" id="dd-time">仅为技术分析评估建议，不构成投资建议</div>
   </section>
 
   <!-- ⑤ 我的 -->
   <section id="screen-me" class="screen hidden">
-    <div class="me-head"><div class="avatar">量</div>
-      <div><div class="nm" id="me-account">--</div><div class="ds" id="me-ds">--</div></div></div>
-    <div class="me-group">
-      <div class="me-row" id="me-period-row"><span>K线默认周期</span><span class="r" id="me-period">5 分钟 ›</span></div>
+    <div class="me-head safe-top">
+      <div class="avatar brand-mark">Z</div>
+      <div><div class="nm" id="me-account">--</div><div class="ds" id="me-ds">天勤行情直连</div></div>
     </div>
     <div class="me-group">
-      <div class="me-row"><span>数据路线</span><span class="r" id="me-route">--</span></div>
+      <div class="me-row" id="me-period-row"><span>K线默认周期</span><span class="r" id="me-period">5 分钟 ›</span></div>
+      <div class="me-row" id="me-plan-row"><span>K线叠加计划线</span><span class="r" id="me-plan">已开启 ›</span></div>
+      <div class="me-row" id="me-reconnect-row"><span>行情连接状态</span><span class="r cyan" id="me-conn-info">立即重连 ›</span></div>
+    </div>
+    <div class="me-group">
       <div class="me-row" id="me-help"><span>使用说明与免责声明</span><span class="arrow">›</span></div>
-      <div class="me-row"><span>关于 ZA量化</span><span class="r">V1.2.3</span></div>
+      <div class="me-row"><span>关于 ZA量化</span><span class="r" id="me-ver">V1.6.0</span></div>
     </div>
     <div class="me-group"><div class="me-row danger" id="logout"><span>退出登录</span></div></div>
     <div class="ver">仅供参考，不构成投资建议</div>
   </section>
 
-  <div class="tabbar" id="tabbar">
-    <div class="tab" data-s="quotes"><span class="ic">📈</span>行情</div>
-    <div class="tab" data-s="kline"><span class="ic">🕯</span>K线</div>
-    <div class="tab" data-s="decision"><span class="ic">⚖</span>决策</div>
-    <div class="tab" data-s="me"><span class="ic">👤</span>我的</div>
-  </div>
+  <!-- 底部导航栏（线性 SVG 图标 + 安全区适配） -->
+  <nav class="tabbar" id="tabbar">
+    <button type="button" class="tab" data-s="quotes">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 3v18h18"/><path d="m7 14 4-4 3 3 5-6"/></svg>
+      <span>行情</span>
+    </button>
+    <button type="button" class="tab" data-s="kline">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M7 4v16M17 4v16"/><rect x="5" y="8" width="4" height="7" rx="1"/><rect x="15" y="10" width="4" height="6" rx="1"/></svg>
+      <span>K线</span>
+    </button>
+    <button type="button" class="tab" data-s="decision">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3v18M4 7h16M6 7l-3 6h6l-3-6Zm12 0-3 6h6l-3-6Z"/></svg>
+      <span>决策</span>
+    </button>
+    <button type="button" class="tab" data-s="me">
+      <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+      <span>我的</span>
+    </button>
+  </nav>
 </div>
 
-  <!-- 使用说明与免责声明（底部浮层） -->
-  <div id="sheet-mask" class="sheet-mask hidden"></div>
-  <div id="sheet-help" class="sheet hidden">
-    <h3>使用说明</h3>
-    <p>· 登录：使用免费天勤账号（www.tqsdk.com 注册），凭据仅保存在本机应用私有目录。</p>
-    <p>· 行情：自选合约点 ★ 添加/移除；搜索支持合约代码或中文名（如 rb、棕榈）。</p>
-    <p>· K线：周期在图下方切换，默认周期可在"我的"页设置并记住；盘中实时增量更新。</p>
-    <p>· 决策：多周期技术指标合成的多/空/观望参考，含止损、目标与建议手数。</p>
-    <h3>免责声明</h3>
-    <p class="amber">本软件仅为技术分析工具，所有输出（含多空评分、止损、目标位）均为算法演示参考，<b>不构成任何投资建议</b>。期货行情数据来自第三方（天勤），可能延迟、中断或有误。期货交易杠杆风险极高，据此操作风险自担。请确认自己理解合约规则与风险承受能力后再交易。</p>
-    <button id="sheet-close">我知道了</button>
-  </div>
+<!-- 使用说明与免责声明（底部浮层） -->
+<div id="sheet-mask" class="sheet-mask hidden"></div>
+<div id="sheet-help" class="sheet hidden">
+  <h3>使用说明</h3>
+  <p>· 登录：使用免费天勤账号（www.tqsdk.com 注册），凭据仅保存在本机应用私有目录。</p>
+  <p>· 行情：支持按交易所与板块筛选；左滑或点“管理”可移出自选；点击顶部状态徽章可手动重连。</p>
+  <p>· K线：支持手指滑动/缩放及长按查价，可切换成交量/MACD/KDJ/RSI 副图，横屏自动全屏看图。</p>
+  <p>· 决策：多周期技术指标合成的多/空/观望参考，含止损、目标与建议手数，可一键叠加到 K 线图。</p>
+  <h3>免责声明</h3>
+  <p class="amber">本软件仅为技术分析工具，所有输出（含多空评分、止损、目标位）均为算法演示参考，<b>不构成任何投资建议</b>。期货行情数据来自第三方，可能延迟、中断或有误。期货交易杠杆风险极高，据此操作风险自担。</p>
+  <button type="button" id="sheet-close">我知道了</button>
+</div>
 
 <script src="/static/vendor/echarts.min.js"></script>
-<link rel="stylesheet" href="/static/decision-controls.css?v=1.2.3">
-<script src="/static/decision-controls.js?v=1.2.3"></script>
-<script src="/static/app.js?v=1.2.3"></script>
+<script src="/static/core-client.js"></script>
+<script src="/static/decision-controls.js"></script>
+<script src="/static/app.js"></script>
 </body>
 </html>

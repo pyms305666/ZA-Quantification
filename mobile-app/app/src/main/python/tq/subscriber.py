@@ -113,7 +113,7 @@ class SubscriptionManager:
         return {"subscribed": subscribed, "skipped": skipped, "failed": failed}
 
     def unsubscribe(self, symbols: list[str]) -> dict:
-        """批量退订：支持原始写法或规范化代码两种输入，幂等。
+        """批量退订：支持原始写法或规范化代码两种输入，幂等，并同步清理挂起队列。
 
         Args:
             symbols: 要退订的合约代码列表。
@@ -124,15 +124,20 @@ class SubscriptionManager:
         unsubscribed: list[str] = []
         missing: list[str] = []
         for raw in symbols or []:
+            self._pending.discard(raw)
             normalized = self._normalize_known(raw)
             if normalized is None:
                 missing.append(raw)
                 continue
-            try:
-                self._client.run_command("unsubscribe", normalized, timeout=5.0)
-            except TqClientError:
-                missing.append(raw)
-                continue
+            self._pending.discard(normalized)
+            was_subscribed = normalized in self._subscribed.values()
+            if self._client.connected:
+                try:
+                    self._client.run_command("unsubscribe", normalized, timeout=5.0)
+                except TqClientError:
+                    if was_subscribed:
+                        missing.append(raw)
+                        continue
             self._subscribed = {k: v for k, v in self._subscribed.items() if v != normalized}
             unsubscribed.append(normalized)
         return {"unsubscribed": unsubscribed, "missing": missing}

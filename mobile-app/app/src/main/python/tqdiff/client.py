@@ -27,11 +27,117 @@ from types import SimpleNamespace
 from market.processor import to_market_quote
 from . import auth as diff_auth
 
-FUTURE_SYMBOL_RE = re.compile(r"^[A-Z]+\.[a-z]{1,3}\d{3,4}$")
+FUTURE_SYMBOL_RE = re.compile(r"^[A-Z]+\.[a-zA-Z]{1,3}\d{3,4}$")
 EXCHANGE_INSTRUMENT_CASE = {
     "SHFE": "lower", "DCE": "lower", "INE": "lower", "GFEX": "lower",
     "CZCE": "upper", "CFFEX": "upper",
 }
+
+LIVE_FUTURES_GRAPHQL = """
+{
+  multi_symbol_info(
+    class: [FUTURE]
+    exchange_id: ["SHFE", "DCE", "CZCE", "CFFEX", "INE", "GFEX"]
+    expired: false
+  ) {
+    ... on basic {
+      instrument_id
+      ins_id
+      exchange_id
+      instrument_name
+      instrument_name_wh
+      py_wh
+      english_name
+      class
+      price_tick
+      trading_time { day night }
+    }
+    ... on tradeable {
+      volume_multiple
+    }
+    ... on future {
+      expired
+      expire_datetime
+      product_id
+      product_short_name
+      categories { id name }
+    }
+  }
+}
+"""
+
+
+def parse_ins_query_item(item: Any) -> Optional[dict[str, Any]]:
+    """将天勤 DIFF ins_query (GraphQL) 返回的单条合约信息归一化为标准 record。"""
+    if not isinstance(item, dict):
+        return None
+    symbol = str(item.get("instrument_id") or "").strip()
+    exchange = str(item.get("exchange_id") or "").strip().upper()
+    ins_id = str(item.get("ins_id") or "").strip()
+    if not symbol and exchange and ins_id:
+        symbol = f"{exchange}.{ins_id}"
+    if not symbol or not exchange:
+        return None
+    if not ins_id and "." in symbol:
+        ins_id = symbol.split(".", 1)[1]
+    if ins_id.upper().startswith(exchange + "."):
+        ins_id = ins_id[len(exchange) + 1:]
+
+    raw_exp = item.get("expire_datetime")
+    exp_seconds: Optional[float] = None
+    expire_rest_days: Optional[int] = None
+    if raw_exp is not None:
+        try:
+            exp_val = float(raw_exp)
+            if exp_val > 10**14:  # 纳秒 -> 秒
+                exp_val = exp_val / 1_000_000_000.0
+            elif exp_val > 10**11:  # 毫秒 -> 秒
+                exp_val = exp_val / 1_000.0
+            if exp_val > 0:
+                exp_seconds = exp_val
+                expire_rest_days = max(0, int((exp_val - time.time()) // 86400))
+        except (TypeError, ValueError):
+            pass
+
+    tt_raw = item.get("trading_time")
+    trading_time: dict[str, list[list[str]]] = {}
+    if isinstance(tt_raw, dict):
+        for k in ("day", "night"):
+            pairs = tt_raw.get(k)
+            if isinstance(pairs, (list, tuple)):
+                cleaned = [
+                    [str(p[0]), str(p[1])]
+                    for p in pairs[:10]
+                    if isinstance(p, (list, tuple)) and len(p) == 2 and p[0] and p[1]
+                ]
+                if cleaned:
+                    trading_time[k] = cleaned
+
+    price_tick = item.get("price_tick")
+    vol_mult = item.get("volume_multiple")
+    cats = item.get("categories")
+    category = ""
+    if isinstance(cats, list) and cats and isinstance(cats[0], dict):
+        category = str(cats[0].get("name") or "")
+
+    return {
+        "symbol": symbol,
+        "exchange": exchange,
+        "instrument_id": ins_id,
+        "name": str(item.get("instrument_name") or item.get("instrument_name_wh") or ins_id),
+        "name_wh": str(item.get("instrument_name_wh") or ""),
+        "kind": str(item.get("class") or "FUTURE").upper(),
+        "expired": bool(item.get("expired") or False),
+        "price_tick": float(price_tick) if price_tick is not None else None,
+        "volume_multiple": int(round(float(vol_mult))) if vol_mult is not None else None,
+        "expire_rest_days": expire_rest_days,
+        "expire_datetime": exp_seconds,
+        "trading_time": trading_time,
+        "product_id": str(item.get("product_id") or ""),
+        "py_wh": str(item.get("py_wh") or ""),
+        "english_name": str(item.get("english_name") or ""),
+        "category": category,
+    }
 
 logger = logging.getLogger("gateway.tqdiff")
 # K 线结构化诊断开关（P0-HISTORY_EMPTY 定位）：启动前设置 TQ_GATEWAY_DEBUG=1 开启
@@ -86,6 +192,7 @@ class DiffClient:
         self._account = account
         self._password = password
         self._stop = threading.Event()
+        self._reconnect_wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._connected = False
@@ -100,6 +207,7 @@ class DiffClient:
         self._ws: Any = None
         self._send_lock: Optional[asyncio.Lock] = None
         self._token: Optional[str] = None
+        self._refresh_token: Optional[str] = None
         self._file_task: Optional[asyncio.Task] = None
         # threading.Event：跨线程/跨事件循环都安全（asyncio.Event 会绑定创建它的 loop）
         self._file_loaded = threading.Event()
@@ -108,6 +216,9 @@ class DiffClient:
         # 数据状态（仅事件循环协程内读写；快照读取加 _data_lock）
         self._data_lock = threading.Lock()
         self._symbol_file: dict[str, Any] = {}
+        self._live_catalog_at: float = 0.0
+        self._ins_queries: dict[str, asyncio.Future] = {}
+        self._ins_query_seq: int = 0
         self._quotes: dict[str, dict] = {}
         self._quote_events: dict[str, asyncio.Event] = {}
         self._subscribed: set[str] = set()
@@ -221,6 +332,7 @@ class DiffClient:
         线程未在超时内退出也不强杀（daemon 线程随进程消亡）。
         """
         self._stop.set()
+        self._reconnect_wake.set()
         loop = self._loop
         if loop is not None and loop.is_running():
             loop.call_soon_threadsafe(lambda: None)
@@ -274,17 +386,24 @@ class DiffClient:
             asyncio.run_coroutine_threadsafe(self._resend_subscribe(), loop)
 
     def set_credentials(self, account: str, password: str) -> None:
-        """运行中设置天勤凭据（登录界面保存后调用）。
-
-        会话重连循环（_run_loop）每次尝试都会读取最新凭据，无需额外触发；
-        若当前已连接且账号发生变化，主动断开当前 WebSocket 以强制用新凭据重新登录。
-        """
-        self._account = account.strip()
-        self._password = password
-        self._error = None
+        """运行中设置天勤凭据（登录界面保存后调用），立即唤醒重连循环。"""
+        with self._lock:
+            self._account = account.strip()
+            self._password = password
+            self._error = None
+        self._refresh_token = None
+        self._reconnect_wake.set()
         loop, ws = self._loop, self._ws
         if loop is not None and loop.is_running() and ws is not None:
             self._status("收到账户信息，正在重新登录")
+            asyncio.run_coroutine_threadsafe(self._force_disconnect(), loop)
+
+    def force_reconnect(self, reason: str = "网络切换") -> None:
+        """主动触发立即重连（例如手机端 Wi-Fi/5G 切换或手动刷新时调用）。"""
+        self._reconnect_wake.set()
+        loop, ws = self._loop, self._ws
+        if loop is not None and loop.is_running() and ws is not None:
+            self._status(f"{reason}，正在重新连接")
             asyncio.run_coroutine_threadsafe(self._force_disconnect(), loop)
 
     async def _force_disconnect(self) -> None:
@@ -297,41 +416,64 @@ class DiffClient:
     # ------------------------------------------------------------ 主循环
 
     def _run_loop(self) -> None:
-        """行情线程主函数：创建事件循环并驱动"会话-断开-重连"循环。
+        """行情线程主函数：驱动"会话-断开-指数退避重连"循环。
 
-        _session() 正常返回（服务器主动断开）→ 提示后 3 秒重连；
-        _session() 抛异常（登录失败/网络断开等）→ 记录错误后 3 秒重连。
-        凭据每次重连都重新读取，因此 set_credentials 后无需额外触发。
+        - 网络断开/常规异常：3s → 6s → 12s → 24s → 30s 指数退避，成功连接后重置；
+        - 账号密码无效（DiffAuthCredentialsError）：拉长到 60s 退避，避免狂刷认证接口；
+        - 任何时候调用 set_credentials() 或 force_reconnect() 会立即唤醒重连。
         """
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
+        backoff = 3.0
         try:
             while not self._stop.is_set():
+                self._reconnect_wake.clear()
+                connected_once = False
+                wait_seconds = backoff
                 try:
-                    self._loop.run_until_complete(self._session())
+                    connected_once = bool(self._loop.run_until_complete(self._session()))
                     self._status("连接已断开")
+                    wait_seconds = 3.0 if connected_once else backoff
+                except diff_auth.DiffAuthCredentialsError as error:
+                    self._set_error(str(error))
+                    self._status(f"认证失败：{error}")
+                    wait_seconds = 60.0
                 except Exception as error:
                     self._set_error(str(error))
-                    self._status(f"连接异常，3 秒后重连：{error}")
+                    self._status(f"连接异常，{int(wait_seconds)} 秒后重连：{error}")
                 self._set_connected(False)
-                if self._stop.wait(3.0):
-                    break
+                backoff = 3.0 if connected_once else min(30.0, backoff * 2.0)
+                deadline = time.monotonic() + wait_seconds
+                while not self._stop.is_set() and not self._reconnect_wake.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._reconnect_wake.wait(min(0.5, remaining))
         finally:
             self._set_connected(False)
             self._loop.close()
 
-    async def _session(self) -> None:
-        """一次完整会话：认证 → WebSocket → （后台）合约文件。
+    async def _authenticate(self) -> dict:
+        """优先尝试 refresh_token 续期，失败再回退账号密码登录。"""
+        with self._lock:
+            account, password = self._account, self._password
+        if self._refresh_token and account and password:
+            try:
+                return await self._loop.run_in_executor(
+                    None, lambda: diff_auth.refresh_login(self._refresh_token or ""))
+            except diff_auth.DiffAuthError:
+                self._refresh_token = None
+        return await self._loop.run_in_executor(
+            None, lambda: diff_auth.login(account, password))
 
-        行情连接不依赖合约文件：K 线/订阅先可用，目录后台补齐——
-        网络再慢也不会拖住连接建立。
-        """
+    async def _session(self) -> bool:
+        """一次完整会话：认证 → WebSocket → （后台）合约文件。返回本次是否成功建连。"""
         import websockets
 
         self._status("天勤登录中")
-        token_info = await self._loop.run_in_executor(
-            None, lambda: diff_auth.login(self._account, self._password))
+        token_info = await self._authenticate()
         self._token = token_info["access_token"]
+        self._refresh_token = token_info.get("refresh_token") or self._refresh_token
 
         self._status("获取行情网关地址")
         md_url = await self._loop.run_in_executor(
@@ -339,34 +481,41 @@ class DiffClient:
 
         self._send_lock = asyncio.Lock()
         self._status("连接行情服务器")
-        async with websockets.connect(md_url, open_timeout=20, ping_interval=15) as ws:
-            self._ws = ws
-            self._set_error(None)
-            self._set_connected(True)
-            self._status("行情服务器已连接")
-            self._ensure_symbol_file_task()
-            await self._send({"aid": "peek_message"})
-            # 缺陷 F（桌面/手机同病）：服务器断开即丢弃本端全部订阅与图表状态，
-            # 重连后若不重放，会出现"连接恢复但行情推送冻结"（K 线拉取正常、
-            # 缓存报价停在断网前旧值）。这里在每次连接建立后按订阅表/图表缓冲重放。
-            await self._resend_subscribe()
-            await self._resend_charts()
-            self._notify_connected()
-            async for raw in ws:
-                if self._stop.is_set():
-                    return
-                try:
-                    message = json.loads(raw)
-                except (TypeError, ValueError):
-                    continue
-                for diff in message.get("data") or []:
-                    if not isinstance(diff, dict):
-                        continue
-                    try:
-                        self._apply_diff(diff)
-                    except Exception as error:
-                        self._status(f"数据包处理异常（已忽略）：{error}")
+        try:
+            async with websockets.connect(md_url, open_timeout=20, ping_interval=15, max_size=None) as ws:
+                self._ws = ws
+                self._set_error(None)
+                self._set_connected(True)
+                self._status("行情服务器已连接")
+                self._ensure_symbol_file_task()
                 await self._send({"aid": "peek_message"})
+                await self._resend_subscribe()
+                await self._resend_charts()
+                # 重要：必须放到 executor 线程触发 on_connected，严禁在 diff-loop 线程同步调用，
+                # 否则回调内执行 run_command(...).result() 会阻塞自身事件循环造成 10 秒死锁。
+                self._loop.run_in_executor(None, self._notify_connected)
+                async for raw in ws:
+                    if self._stop.is_set():
+                        return True
+                    try:
+                        message = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    for diff in message.get("data") or []:
+                        if not isinstance(diff, dict):
+                            continue
+                        try:
+                            self._apply_diff(diff)
+                        except Exception as error:
+                            self._status(f"数据包处理异常（已忽略）：{error}")
+                    await self._send({"aid": "peek_message"})
+                return True
+        finally:
+            self._ws = None
+            for qid, fut in list(self._ins_queries.items()):
+                if not fut.done():
+                    fut.set_exception(TqClientError("天勤行情连接已断开，请重试"))
+            self._ins_queries.clear()
 
     def _ensure_symbol_file_task(self) -> None:
         """启动合约目录后台加载（缓存优先，失败 10 秒后重试）。"""
@@ -374,68 +523,109 @@ class DiffClient:
             return
         self._file_task = self._loop.create_task(self._load_symbol_file())
 
-    async def _load_symbol_file(self) -> None:
-        """后台加载合约目录：缓存优先；无缓存先用内置表秒用，再后台下载完整目录替换。
-
-        只影响"搜索合约"功能；下载/解析过程中分批置位 _file_loaded，
-        让"解析进一批即可搜索"（增量就绪），而不是等全部 24 万条下载完。
-
-        兜底策略（本阶段重点）：
-        - 磁盘索引/旧 JSON 缓存（7 天）存在 → 直接用；
-        - 无缓存 → 先用内置主流合约表（约 260 个）让搜索/自选立即可用，
-          同时后台下载完整目录，下载成功用完整表替换、下载失败保留内置表；
-        - 内置表彻底绕开"服务器限速 + 下载失败从 0 重下"的痛点。
-        """
-        # 1) 磁盘缓存优先（索引 pickle / 旧 JSON）
-        cached = await self._loop.run_in_executor(
-            None, diff_auth.load_cached_symbol_file)
-        if cached is not None:
-            with self._data_lock:
-                self._symbol_file = cached
-            self._file_loaded.set()
-            self._catalog_complete.set()
-            self._status(f"合约目录就绪（缓存，{len(cached)} 个合约）")
-            return
-
-        # 2) 无缓存：先用内置表兜底（秒用），再后台下载完整目录
-        builtin = await self._loop.run_in_executor(None, diff_auth.load_builtin_catalog)
-        if builtin:
-            with self._data_lock:
-                self._symbol_file = builtin
-            self._file_loaded.set()
-            self._set_catalog_progress(f"内置 {len(builtin)} 个合约，完整目录后台下载中")
-            self._status(f"合约目录：内置 {len(builtin)} 个常见合约，完整目录后台下载中")
-
-        # 3) 后台下载完整目录（失败有限重试，保留内置表兜底）
-        retries = 0
-        while not self._stop.is_set() and retries < 5:
-            def _download():
-                return diff_auth.download_symbol_file(
-                    self._token,
-                    progress=lambda done, total: self._set_catalog_progress(
-                        f"下载中 {done // 1024 // 1024}MB"
-                        + (f"/{total // 1024 // 1024}MB" if total else "")),
-                    on_index_progress=self._on_index_progress,
-                )
+    async def _ins_query(self, query: str, timeout: float = 12.0) -> dict[str, Any]:
+        """直接向天勤 DIFF 行情服务器发送实时 GraphQL 合约查询（ins_query），约 0.3s 返回。"""
+        if self._ws is None or self._loop is None:
+            raise TqClientError("天勤行情连接未就绪")
+        self._ins_query_seq += 1
+        qid = f"ZAQ_ins_{self._ins_query_seq}"
+        fut: asyncio.Future = self._loop.create_future()
+        self._ins_queries[qid] = fut
+        try:
+            await self._send({"aid": "ins_query", "query_id": qid, "query": query})
+            payload = await asyncio.wait_for(fut, timeout=timeout)
+            if isinstance(payload, dict) and payload.get("error"):
+                raise TqClientError(f"天勤合约查询失败：{payload['error']}")
+            return payload if isinstance(payload, dict) else {}
+        except asyncio.TimeoutError:
+            raise TqClientError("天勤实时合约查询超时，请稍后重试") from None
+        finally:
+            self._ins_queries.pop(qid, None)
             try:
-                symbols = await self._loop.run_in_executor(None, _download)
-                with self._data_lock:
-                    self._symbol_file = symbols
-                self._file_loaded.set()
-                self._catalog_complete.set()
-                self._set_catalog_progress(None)   # 就绪后清除进度
-                self._status(f"合约目录就绪（{len(symbols)} 个合约）")
+                await self._send({"aid": "ins_query", "query_id": qid, "query": ""})
+            except Exception:
+                pass
+
+    async def _refresh_live_catalog(self, force: bool = False) -> dict[str, Any]:
+        """从天勤服务器实时拉取全部未过期国内期货合约（含拼音缩写/中文名/交易时段/到期日）。"""
+        now = time.monotonic()
+        if not force and self._live_catalog_at > 0 and (now - self._live_catalog_at) < 3.0:
+            with self._data_lock:
+                return dict(self._symbol_file)
+        payload = await self._ins_query(LIVE_FUTURES_GRAPHQL, timeout=15.0)
+        raw_items = ((payload.get("result") or {}).get("multi_symbol_info")) or []
+        parsed: dict[str, dict[str, Any]] = {}
+        for item in raw_items:
+            rec = parse_ins_query_item(item)
+            if rec is not None:
+                parsed[rec["symbol"]] = rec
+        if not parsed:
+            raise TqClientError("天勤服务器返回空合约目录")
+        with self._data_lock:
+            # 保留之前按需查到的特殊合约（如主连/期权），同时用天勤实时活跃期货覆盖更新
+            merged = dict(self._symbol_file)
+            # 先移除已过期的旧 FUTURE 条目，避免旧月残留
+            merged = {
+                k: v for k, v in merged.items()
+                if not (isinstance(v, dict) and v.get("kind") == "FUTURE")
+            }
+            merged.update(parsed)
+            self._symbol_file = merged
+        self._live_catalog_at = time.monotonic()
+        self._file_loaded.set()
+        self._catalog_complete.set()
+        self._set_catalog_progress(None)
+        return parsed
+
+    async def _query_server_by_ids(self, candidates: list[str]) -> dict[str, dict[str, Any]]:
+        """按候选合约代码直接向天勤服务器查询精确合约详情（不依赖本地写死列表）。"""
+        clean = [c for c in candidates if c and '"' not in c and "\\" not in c]
+        if not clean or self._ws is None:
+            return {}
+        ids_lit = ", ".join(f'"{c}"' for c in clean[:12])
+        query = f"""
+        {{
+          multi_symbol_info(instrument_id: [{ids_lit}]) {{
+            ... on basic {{
+              instrument_id ins_id exchange_id instrument_name instrument_name_wh
+              py_wh english_name class price_tick trading_time {{ day night }}
+            }}
+            ... on tradeable {{ volume_multiple }}
+            ... on future {{ expired expire_datetime product_id product_short_name categories {{ id name }} }}
+            ... on option {{ expired expire_datetime product_short_name }}
+          }}
+        }}
+        """
+        payload = await self._ins_query(query, timeout=8.0)
+        raw_items = ((payload.get("result") or {}).get("multi_symbol_info")) or []
+        found: dict[str, dict[str, Any]] = {}
+        for item in raw_items:
+            rec = parse_ins_query_item(item)
+            if rec is not None:
+                found[rec["symbol"]] = rec
+        if found:
+            with self._data_lock:
+                self._symbol_file.update(found)
+        return found
+
+    async def _load_symbol_file(self) -> None:
+        """连接建立后直接通过 DIFF ins_query 向天勤服务器实时拉取全量未过期期货目录（约 0.3 秒）。
+
+        不再依赖写死的内置表或耗时的 354MB latest.json 下载；仅当实时查询短暂失败时重试。
+        """
+        self._set_catalog_progress("正在从天勤服务器同步实时合约目录…")
+        for attempt in range(1, 6):
+            if self._stop.is_set():
+                return
+            try:
+                parsed = await self._refresh_live_catalog(force=True)
+                self._status(f"天勤实时合约目录就绪（{len(parsed)} 个活跃合约）")
                 return
             except Exception as error:
-                retries += 1
-                if builtin:
-                    self._status(f"完整目录下载失败（{retries}/5）：{error}，继续使用内置目录")
-                    if retries >= 5:
-                        self._set_catalog_progress(None)   # 放弃：不再显示下载进度
-                        return
-                else:
-                    self._status(f"合约目录下载失败，30 秒后重试：{error}")
-                await asyncio.sleep(30.0)
+                self._set_catalog_progress(f"天勤目录同步重试中（{attempt}/5）")
+                self._status(f"天勤实时合约目录同步失败（{attempt}/5）：{error}")
+                await asyncio.sleep(min(10.0, 2.0 * attempt))
+        self._set_catalog_progress(None)
 
     def _on_index_progress(self, count: int) -> None:
         """解析进度回调（executor 线程内）：分批置位目录就绪，让搜索尽早可用。"""
@@ -484,6 +674,15 @@ class DiffClient:
             diff: 服务器推送的单条数据包，形如
                 {"quotes": {symbol: {field: value}}, "klines": {...}}，两键均可缺省。
         """
+        symbols_diff = diff.get("symbols")
+        if isinstance(symbols_diff, dict):
+            for qid, payload in symbols_diff.items():
+                if not payload:
+                    continue
+                fut = self._ins_queries.get(qid)
+                if fut is not None and not fut.done():
+                    fut.set_result(payload)
+
         quotes_diff = diff.get("quotes")
         if isinstance(quotes_diff, dict):
             for symbol, fields in quotes_diff.items():
@@ -619,12 +818,23 @@ class DiffClient:
             return await self._get_instruments_info(list(args[0]))
         if command == "query_instruments":
             return await self._query_instruments()
+        if command == "refresh_catalog":
+            force = bool(args[0]) if args else True
+            parsed = await self._refresh_live_catalog(force=force)
+            return len(parsed)
+        if command == "query_server_symbol":
+            return await self._query_server_by_ids(list(args[0]))
         if command == "query_options":
             raise TqClientError("C 直连路线暂未实现期权查询")
         if command == "start_catalog_worker":
             return True  # C 路线无后台目录任务（目录来自静态文件）
         if command == "get_kline":
             return await self._get_kline(args[0], int(args[1]), int(args[2]))
+        if command == "get_klines":
+            symbol, spec = args[0], dict(args[1])
+            periods = list(spec.keys())
+            results = await asyncio.gather(*(self._get_kline(symbol, int(p), int(spec[p])) for p in periods))
+            return {int(p): bars for p, bars in zip(periods, results)}
         raise TqClientError(f"未知命令：{command}")
 
     def _file_entry(self, symbol: str) -> Optional[dict]:
@@ -644,16 +854,17 @@ class DiffClient:
                 return entry
         return None
 
-    async def _resend_subscribe(self) -> None:
+    async def _resend_subscribe(self, allow_empty: bool = False) -> None:
         """把当前订阅表整体重发给服务器（subscribe_quote）。
 
         服务器端订阅是全量语义：每次重发完整 ins_list（逗号分隔）即可完成
-        增/删订阅与断线重放，无需本地记录与服务器侧的差量。空表不发。
+        增/删订阅与断线重放，无需本地记录与服务器侧的差量。
+        allow_empty=True 用于退订最后一只合约时显式发空串通知服务器停止推送。
         """
         with self._data_lock:
             ins_list = ",".join(sorted(self._subscribed))
         pack = {"aid": "subscribe_quote", "ins_list": ins_list}
-        if ins_list:
+        if ins_list or allow_empty:
             await self._send(pack)
 
     async def _resend_charts(self) -> None:
@@ -730,14 +941,24 @@ class DiffClient:
         return canonical
 
     async def _unsubscribe(self, symbol: str) -> None:
-        """退订一只合约：从订阅表移除并清掉其报价快照与等待事件，重发订阅表。"""
+        """退订一只合约：从订阅表移除、取消对应 K 线图、清掉报价快照并通知服务器停止推送。"""
+        chart_ids: list[str] = []
         with self._data_lock:
             self._subscribed.discard(symbol)
             self._quotes.pop(symbol, None)
             self._quote_events.pop(symbol, None)
             for k in [ck for ck in self._charts if ck[0] == symbol]:
                 self._charts.pop(k, None)
-        await self._resend_subscribe()
+                chart_ids.append(f"ZAQ_{abs(hash(k)) % 10**10}")
+        for cid in chart_ids:
+            await self._send({
+                "aid": "set_chart",
+                "chart_id": cid,
+                "ins_list": "",
+                "duration": 0,
+                "view_width": 0,
+            })
+        await self._resend_subscribe(allow_empty=True)
         return None
 
     async def _get_instrument(self, symbol: str) -> dict:
@@ -751,14 +972,21 @@ class DiffClient:
                 （此时无法断言"不存在"，交给行情服务确认）。
             SymbolNotFoundError: 目录已完整而本地确无此合约（严格拒绝）。
         """
-        if not await self._wait_file(60.0):
-            raise TqClientError("合约目录后台下载中，请稍候重试")
+        if not await self._wait_file(20.0):
+            raise TqClientError("天勤合约目录同步中，请稍候重试")
         record = self._file_entry(symbol)
+        if record is None and self._ws is not None:
+            # 本地索引未命中时，直接向天勤服务器按代码实时查询（兼容刚上市/特殊合约）
+            try:
+                found = await self._query_server_by_ids(_candidates(symbol))
+                if found:
+                    record = self._file_entry(symbol) or next(iter(found.values()))
+            except Exception:
+                record = None
         if record is None:
             if not self._catalog_complete.is_set():
                 raise TqClientError("合约目录尚未完整，交由行情服务确认")
             raise SymbolNotFoundError(f"合约不存在或查询失败：{symbol}")
-        # _symbol_file 存的是精简 record，直接返回
         return dict(record)
 
     async def _get_instruments_info(self, symbols: list[str]) -> dict:
@@ -780,25 +1008,35 @@ class DiffClient:
         return output
 
     async def _query_instruments(self) -> list[str]:
-        """列出全部可交易的国内期货代码（排序返回，供合约列表页浏览）。
+        """列出全部可交易的国内期货代码（排序返回，供合约列表页浏览与搜索）。
 
-        过滤规则：kind 必须为 FUTURE 且未过期；剔除 KQD. 外盘主连；
-        剔除不符合 "交易所.品种+数字" 形态的特珠代码（指数/期权由前缀过滤自然排除）。
-
-        Returns:
-            排序后的合约代码列表（如 ["CFFEX.IF2609", "DCE.m2609", ...]）。
+        若首次后台拉取因弱网失败导致本地目录为空，自动在本次查询里直接向天勤发起 ins_query。
         """
-        if not await self._wait_file(60.0):
-            raise TqClientError("合约目录后台下载中，请稍候重试")
+        if not await self._wait_file(20.0):
+            if self._ws is not None:
+                await self._refresh_live_catalog(force=True)
+            else:
+                raise TqClientError("天勤合约目录同步中，请稍候重试")
         with self._data_lock:
             file_data = self._symbol_file
+        if not file_data and self._ws is not None:
+            await self._refresh_live_catalog(force=True)
+            with self._data_lock:
+                file_data = self._symbol_file
+        now = time.time()
         symbols = []
         for key, record in file_data.items():
             if not isinstance(record, dict):
                 continue
-            # record.kind=='FUTURE'，且未过期，且为国内主力/主连，才列入
             if record.get("kind") != "FUTURE" or record.get("expired"):
                 continue
+            exp = record.get("expire_datetime")
+            if exp is not None:
+                try:
+                    if float(exp) <= now:
+                        continue
+                except (TypeError, ValueError):
+                    pass
             if key.upper().startswith("KQD."):
                 continue  # 外盘主连，国内评估器不需要
             if not FUTURE_SYMBOL_RE.match(key):

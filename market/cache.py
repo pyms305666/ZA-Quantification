@@ -30,6 +30,11 @@ class QuoteCache:
         with self._lock:
             return list(self._data.values())
 
+    def remove(self, symbol: str) -> bool:
+        """移除一只合约的缓存快照（取消自选/结束临时预览时清理）。"""
+        with self._lock:
+            return self._data.pop(symbol, None) is not None
+
     def clear(self) -> None:
         with self._lock:
             self._data.clear()

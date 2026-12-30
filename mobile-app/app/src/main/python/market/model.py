@@ -1,4 +1,4 @@
-"""标准行情数据结构：对外接口只暴露本模块定义的数据，客户端无需知道 TqSdk 内部结构。"""
+"""标准行情数据结构：对外接口只暴露本模块定义的数据，客户端无需知道底层协议细节。"""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ class QuoteLevel:
 
 @dataclass
 class MarketQuote:
-    """统一后的标准行情快照（屏蔽 TqSdk/DIFF 内部字段差异的唯一出口）。
+    """统一后的标准行情快照（屏蔽底层协议字段差异的唯一出口）。
 
     字段均为基础类型，可直接 JSON 序列化给前端；五档盘口买一在前、
     卖一在前各按盘口方向排列。timestamp 为 epoch 毫秒。
@@ -55,6 +55,7 @@ class MarketQuote:
     bid: list[QuoteLevel] = field(default_factory=list)
     ask: list[QuoteLevel] = field(default_factory=list)
     pre_open_interest: Optional[float] = None
+    pre_settlement: Optional[float] = None
     trading_time: dict = field(default_factory=dict)
     expire_datetime: Optional[float] = None
 
@@ -69,6 +70,7 @@ class MarketQuote:
             "high": self.high,
             "low": self.low,
             "pre_close": self.pre_close,
+            "pre_settlement": self.pre_settlement,
             "volume": self.volume,
             "open_interest": self.open_interest,
             "pre_open_interest": self.pre_open_interest,
@@ -81,8 +83,8 @@ class MarketQuote:
 
 @dataclass
 class Instrument:
-    """标准合约目录条目：静态属性（合约号/名称/乘数/最小变动价/剩余天数），
-    决策评估用它做 tick 取整与手数计算，前端搜索/列表用它展示。"""
+    """标准合约目录条目：静态属性（合约号/名称/乘数/最小变动价/剩余天数/交易时段），
+    决策评估用它做 tick 取整、手数计算与交易时段核对，前端搜索/列表用它展示。"""
 
     symbol: str
     exchange: str
@@ -94,6 +96,12 @@ class Instrument:
     volume_multiple: Optional[int] = None
     expire_rest_days: Optional[int] = None  # 距到期剩余自然日
     expire_datetime: Optional[float] = None  # 秒级绝对时间，避免目录缓存天数过期
+    trading_time: dict = field(default_factory=dict)
+    product_id: str = ""
+    py_wh: str = ""          # 天勤服务端返回的拼音缩写/全拼（如 "lw,luowen"）
+    english_name: str = ""   # 天勤服务端返回的英文/别名（如 "lwg,luowengang"）
+    name_wh: str = ""        # 文华风格中文名（如 "棕榈油2701"）
+    category: str = ""       # 官方板块中文名（如 "黑色金属"）
 
     def to_dict(self) -> dict:
         return {
@@ -101,10 +109,16 @@ class Instrument:
             "exchange": self.exchange,
             "instrument_id": self.instrument_id,
             "name": self.name,
+            "name_wh": self.name_wh,
             "kind": self.kind,
             "expired": self.expired,
             "price_tick": self.price_tick,
             "volume_multiple": self.volume_multiple,
             "expire_rest_days": self.expire_rest_days,
             "expire_datetime": self.expire_datetime,
+            "trading_time": self.trading_time,
+            "product_id": self.product_id,
+            "py_wh": self.py_wh,
+            "english_name": self.english_name,
+            "category": self.category,
         }

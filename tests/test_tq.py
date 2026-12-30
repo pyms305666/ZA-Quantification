@@ -220,5 +220,111 @@ class SubscriptionManagerTests(unittest.TestCase):
         self.assertEqual(manager.subscribed(), ["DCE.m2609", "SHFE.rb2610"])
 
 
+class LiveSearchTests(unittest.TestCase):
+    """验证天勤实时搜索：中文名、拼音缩写、全拼、英文代码、拼音+月份组合、直查天勤服务器。"""
+
+    def _make_client(self):
+        records = {
+            "SHFE.rb2705": {
+                "symbol": "SHFE.rb2705", "exchange": "SHFE", "instrument_id": "rb2705",
+                "name": "螺纹钢2705", "name_wh": "螺纹2705", "kind": "FUTURE",
+                "expired": False, "price_tick": 1.0, "volume_multiple": 10,
+                "product_id": "rb", "py_wh": "lw,luowen", "english_name": "lwg,luowengang",
+                "category": "黑色", "expire_rest_days": 140,
+            },
+            "SHFE.au2702": {
+                "symbol": "SHFE.au2702", "exchange": "SHFE", "instrument_id": "au2702",
+                "name": "黄金2702", "name_wh": "沪金2702", "kind": "FUTURE",
+                "expired": False, "price_tick": 0.02, "volume_multiple": 1000,
+                "product_id": "au", "py_wh": "hj,hujin", "english_name": "hj,huangjin",
+                "category": "贵金属", "expire_rest_days": 60,
+            },
+            "CZCE.SH701": {
+                "symbol": "CZCE.SH701", "exchange": "CZCE", "instrument_id": "SH701",
+                "name": "烧碱701", "name_wh": "烧碱701", "kind": "FUTURE",
+                "expired": False, "price_tick": 1.0, "volume_multiple": 30,
+                "product_id": "SH", "py_wh": "sj,shaojian", "english_name": "sj,shaojian",
+                "category": "化工", "expire_rest_days": 30,
+            },
+            "DCE.p2705": {
+                "symbol": "DCE.p2705", "exchange": "DCE", "instrument_id": "p2705",
+                "name": "棕榈油2705", "name_wh": "棕榈2705", "kind": "FUTURE",
+                "expired": False, "price_tick": 2.0, "volume_multiple": 10,
+                "product_id": "p", "py_wh": "zly,zl,zonglv,zonglvyou", "english_name": "zly,zonglvyou",
+                "category": "农产品", "expire_rest_days": 145,
+            },
+        }
+        server_extra = {
+            "GFEX.lc2709": {
+                "symbol": "GFEX.lc2709", "exchange": "GFEX", "instrument_id": "lc2709",
+                "name": "碳酸锂2709", "name_wh": "碳酸锂2709", "kind": "FUTURE",
+                "expired": False, "price_tick": 20.0, "volume_multiple": 1,
+                "product_id": "lc", "py_wh": "tsl,tansuanli", "english_name": "tsl",
+                "category": "有色", "expire_rest_days": 270,
+            },
+        }
+
+        class RichClient:
+            connected = True
+            catalog_ready = True
+            catalog_complete = True
+
+            def __init__(self):
+                self.refreshed = 0
+                self.server_queries = []
+
+            def run_command(self, cmd, *args, timeout=8.0):
+                if cmd == "query_instruments":
+                    return sorted(records.keys())
+                if cmd == "get_instruments_info":
+                    return {s: records[s] for s in args[0] if s in records}
+                if cmd == "get_instrument":
+                    if args[0] in records:
+                        return records[args[0]]
+                    raise SymbolNotFoundError(str(args[0]))
+                if cmd == "refresh_catalog":
+                    self.refreshed += 1
+                    return len(records)
+                if cmd == "query_server_symbol":
+                    self.server_queries.append(list(args[0]))
+                    return {s: server_extra[s] for s in args[0] if s in server_extra}
+                raise TqClientError(cmd)
+
+        return RichClient()
+
+    def test_chinese_pinyin_english_and_combo_search(self):
+        client = self._make_client()
+        mgr = InstrumentManager(client)
+        # 中文名 / 简称
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="螺纹")], ["SHFE.rb2705"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="棕榈油")], ["DCE.p2705"])
+        # 拼音首字母与全拼
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="lwg")], ["SHFE.rb2705"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="hj")], ["SHFE.au2702"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="zly")], ["DCE.p2705"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="shaojian")], ["CZCE.SH701"])
+        # 英文品种代码（含大写郑商所）
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="SH")], ["CZCE.SH701"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="rb")], ["SHFE.rb2705"])
+        # 拼音缩写 + 月份连写 & 空格多词 & 手机输入法带撇号拼音
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="lw2705")], ["SHFE.rb2705"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="黄金 2702")], ["SHFE.au2702"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="zong'lv'you")], ["DCE.p2705"])
+        self.assertEqual([x["symbol"] for x in mgr.list(keyword="shao'jian")], ["CZCE.SH701"])
+
+    def test_live_server_symbol_fallback_and_refresh(self):
+        client = self._make_client()
+        mgr = InstrumentManager(client)
+        # 本地目录尚未加载时带关键词搜索自动先刷一次天勤目录，再按代码直查天勤服务器
+        res = mgr.list(keyword="lc2709")
+        self.assertEqual([x["symbol"] for x in res], ["GFEX.lc2709"])
+        self.assertTrue(len(client.server_queries) >= 1)
+        before = client.refreshed
+        self.assertGreaterEqual(before, 1)
+        # refresh=True 显式再次触发天勤服务端目录刷新
+        mgr.list(refresh=True)
+        self.assertEqual(client.refreshed, before + 1)
+
+
 if __name__ == "__main__":
     unittest.main()
